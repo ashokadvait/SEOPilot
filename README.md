@@ -1,36 +1,27 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# OpenAutoSEO
 
-## Getting Started
+A **100% free, open-source, self-hostable** recreation of AutoSEO (automated SEO & AI-search / GEO blogging autopilot).
 
-First, run the development server:
+## Zero-Cost Stack
+- **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS
+- **Database:** Local SQLite (`@libsql/client` + Drizzle ORM) — works out of the box with zero setup, or point `DATABASE_URL` to a free Turso database for cloud hosting.
+- **AI (BYOK):** Plug in a free **Google Gemini** (`aistudio.google.com/apikey`) or **OpenRouter** (`:free` models) API key — also supports **OpenAI** and **Anthropic**.
+- **CMS Auto-Publishing:**
+  - **Sanity CMS (Free Forever tier)** — automatic Markdown → Portable Text conversion + SVG cover upload to Sanity Assets.
+  - **WordPress** — REST API with Application Password.
+  - **Webhook / Custom API** — HMAC-signed JSON payload (works with Ghost, Webflow, Next.js, Make, n8n).
+  - **MDX / Markdown** — one-click copy or download with frontmatter.
+- **Covers & Schema:** Built-in 1200×630 SVG cover generator (\$0 cost) + automatic `Article` and `FAQPage` JSON-LD schema.
+
+## Quick Start
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+pnpm install
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Open `http://localhost:3000`:
+1. Go to **Settings (BYOK)** and paste a free Gemini or OpenRouter API key.
+2. Go to **Sites & CMS** and add your website URL to crawl your sitemap & internal pages.
+3. Connect **Sanity CMS** (or WordPress / Webhook) and toggle **Daily Autopilot**.
+4. Go to **Content Calendar** → click **Generate 30-Day Plan** → click **Write Now** on any keyword (or let `/api/cron/run` publish 1 article/day automatically).

@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #09090b;
+  --foreground: #f4f4f5;
 }
 
 @theme inline {
@@ -12,15 +12,102 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+}
+
+/* Clean article preview typography */
+.article-prose h2 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #fafafa;
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+  letter-spacing: -0.02em;
+}
+
+.article-prose h3 {
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: #e4e4e7;
+  margin-top: 1.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.article-prose p {
+  color: #d4d4d8;
+  line-height: 1.75;
+  margin-bottom: 1rem;
+}
+
+.article-prose ul,
+.article-prose ol {
+  color: #d4d4d8;
+  margin-bottom: 1.1rem;
+  padding-left: 1.5rem;
+}
+
+.article-prose ul {
+  list-style-type: disc;
+}
+
+.article-prose ol {
+  list-style-type: decimal;
+}
+
+.article-prose li {
+  margin-bottom: 0.4rem;
+  line-height: 1.65;
+}
+
+.article-prose a {
+  color: #34d399;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.article-prose strong {
+  color: #fafafa;
+  font-weight: 600;
+}
+
+.article-prose blockquote {
+  border-left: 3px solid #10b981;
+  padding-left: 1rem;
+  margin: 1.25rem 0;
+  color: #a1a1aa;
+  font-style: italic;
+}
+
+.article-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.5rem 0;
+  font-size: 0.9rem;
+}
+
+.article-prose th {
+  text-align: left;
+  background: #18181b;
+  color: #fafafa;
+  font-weight: 600;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid #27272a;
+}
+
+.article-prose td {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid #27272a;
+  color: #d4d4d8;
+}
+
+.article-prose code {
+  background: #18181b;
+  padding: 0.15rem 0.35rem;
+  border-radius: 4px;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.85em;
+  color: #6ee7b7;
 }
