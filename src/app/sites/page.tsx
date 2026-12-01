@@ -12,6 +12,7 @@ import {
   FileText,
   CalendarDays,
   Link2,
+  Trash2,
 } from "lucide-react";
 
 interface SiteItem {
@@ -36,6 +37,7 @@ export default function SitesPage() {
   const [loading, setLoading] = useState(true);
   const [url, setUrl] = useState("");
   const [creating, setCreating] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [existingSiteId, setExistingSiteId] = useState<string | null>(null);
 
@@ -79,6 +81,32 @@ export default function SitesPage() {
       setError(err instanceof Error ? err.message : "Failed to add site");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleDeleteSite = async (site: SiteItem) => {
+    if (
+      !confirm(
+        `Delete "${site.name}" and all its crawled pages, keywords, and articles?`
+      )
+    ) {
+      return;
+    }
+    setDeletingId(site.id);
+    setError(null);
+    setExistingSiteId(null);
+    try {
+      const res = await fetch(`/api/sites/${site.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setError(json.error || "Failed to delete site");
+      } else {
+        setSites((prev) => prev.filter((s) => s.id !== site.id));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete site");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -165,37 +193,63 @@ export default function SitesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {sites.map((site) => (
-            <Link
+            <div
               key={site.id}
-              href={`/sites/${site.id}`}
               className="group rounded-2xl border border-zinc-800 bg-[#111114] hover:border-zinc-700 p-5 transition-colors flex flex-col justify-between gap-4"
             >
               <div>
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <Link
+                    href={`/sites/${site.id}`}
+                    className="flex items-center gap-2.5 min-w-0 flex-1"
+                  >
                     <div className="h-9 w-9 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-emerald-400 shrink-0">
                       <Globe className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="font-semibold text-zinc-100 truncate">
+                      <div className="font-semibold text-zinc-100 group-hover:text-emerald-300 transition-colors truncate">
                         {site.name}
                       </div>
                       <div className="text-xs text-zinc-400 truncate">
                         {site.url}
                       </div>
                     </div>
+                  </Link>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSite(site)}
+                      disabled={deletingId === site.id}
+                      title="Delete site"
+                      aria-label={`Delete ${site.name}`}
+                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      {deletingId === site.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                    </button>
+                    <Link
+                      href={`/sites/${site.id}`}
+                      aria-label={`Open ${site.name}`}
+                      className="p-1.5 rounded-lg text-zinc-600 group-hover:text-emerald-400 transition-colors"
+                    >
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
                   </div>
-                  <ArrowRight className="h-4 w-4 text-zinc-600 group-hover:text-emerald-400 transition-colors shrink-0 mt-1" />
                 </div>
 
                 {site.niche && (
-                  <p className="text-xs text-zinc-400 mt-3 line-clamp-2">
-                    {site.niche}
-                  </p>
+                  <Link href={`/sites/${site.id}`} className="block">
+                    <p className="text-xs text-zinc-400 mt-3 line-clamp-2">
+                      {site.niche}
+                    </p>
+                  </Link>
                 )}
               </div>
 
-              <div className="space-y-3">
+              <Link href={`/sites/${site.id}`} className="space-y-3 block">
                 <div className="flex flex-wrap gap-2">
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
@@ -226,8 +280,8 @@ export default function SitesPage() {
                     {site.stats.totalArticles} articles
                   </div>
                 </div>
-              </div>
-            </Link>
+              </Link>
+            </div>
           ))}
         </div>
       )}

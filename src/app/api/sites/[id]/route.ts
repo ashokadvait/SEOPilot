@@ -92,6 +92,16 @@ export async function DELETE(
 ) {
   await ensureDb();
   const { id } = await context.params;
+  const existing = await db.query.sites.findFirst({
+    where: eq(sites.id, id),
+  });
+  if (!existing) {
+    return NextResponse.json({ error: "Site not found" }, { status: 404 });
+  }
+
+  await db.delete(sitePages).where(eq(sitePages.siteId, id));
+  await db.delete(keywords).where(eq(keywords.siteId, id));
+  await db.delete(articles).where(eq(articles.siteId, id));
   await db.delete(sites).where(eq(sites.id, id));
   return NextResponse.json({ ok: true });
 }
