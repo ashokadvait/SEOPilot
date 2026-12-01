@@ -52,6 +52,7 @@ export async function ensureDb() {
         description TEXT NOT NULL DEFAULT '',
         target_audience TEXT NOT NULL DEFAULT '',
         brand_voice TEXT NOT NULL DEFAULT 'Authoritative, clear, practical, and helpful',
+        custom_instructions TEXT NOT NULL DEFAULT '',
         language TEXT NOT NULL DEFAULT 'English',
         autopilot_enabled INTEGER NOT NULL DEFAULT 0,
         auto_publish INTEGER NOT NULL DEFAULT 0,
@@ -138,6 +139,14 @@ export async function ensureDb() {
     try {
       await client.execute(
         `ALTER TABLE articles ADD COLUMN ai_detection_score INTEGER NOT NULL DEFAULT 0`
+      );
+    } catch {
+      // Column already exists
+    }
+
+    try {
+      await client.execute(
+        `ALTER TABLE sites ADD COLUMN custom_instructions TEXT NOT NULL DEFAULT ''`
       );
     } catch {
       // Column already exists

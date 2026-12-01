@@ -23,6 +23,7 @@ interface SiteDetail {
   description: string;
   targetAudience: string;
   brandVoice: string;
+  customInstructions: string;
   language: string;
   autopilotEnabled: boolean;
   autoPublish: boolean;
@@ -278,6 +279,20 @@ export default function SiteDetailPage() {
               value={site.brandVoice}
               onChange={(e) => setSite({ ...site, brandVoice: e.target.value })}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+              Default Blog Requirements / Editorial Rules (applied to every generated article)
+            </label>
+            <textarea
+              rows={3}
+              value={site.customInstructions || ""}
+              onChange={(e) =>
+                setSite({ ...site, customInstructions: e.target.value })
+              }
+              placeholder="e.g., Always include a soft CTA to our free SEO audit at the end, cite real B2B SaaS metrics, avoid mentioning competitors by name..."
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500"
             />
           </div>
         </div>

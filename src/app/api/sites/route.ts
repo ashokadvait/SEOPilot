@@ -104,6 +104,7 @@ export async function POST(request: Request) {
       description: (body.description || analysis.description).trim(),
       targetAudience: (body.targetAudience || analysis.targetAudience).trim(),
       brandVoice: (body.brandVoice || analysis.brandVoice).trim(),
+      customInstructions: (body.customInstructions || "").trim(),
       language: (body.language || "English").trim(),
       autopilotEnabled: false,
       autoPublish: false,

@@ -21,6 +21,7 @@ export const sites = sqliteTable("sites", {
   brandVoice: text("brand_voice")
     .notNull()
     .default("Authoritative, clear, practical, and helpful"),
+  customInstructions: text("custom_instructions").notNull().default(""),
   language: text("language").notNull().default("English"),
   autopilotEnabled: integer("autopilot_enabled", { mode: "boolean" })
     .notNull()

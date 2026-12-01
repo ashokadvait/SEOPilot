@@ -42,6 +42,7 @@ export default function CalendarPage() {
   const [generatingKwId, setGeneratingKwId] = useState<string | null>(null);
   const [newKeyword, setNewKeyword] = useState("");
   const [newDate, setNewDate] = useState("");
+  const [customBrief, setCustomBrief] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -132,6 +133,7 @@ export default function CalendarPage() {
         body: JSON.stringify({
           siteId: kw.siteId,
           keywordId: kw.id,
+          customInstructions: customBrief.trim() || undefined,
         }),
       });
       const json = await res.json();
@@ -251,6 +253,20 @@ export default function CalendarPage() {
           <Plus className="h-4 w-4" /> Add Keyword
         </button>
       </form>
+
+      {/* Optional pre-generation custom brief */}
+      <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 space-y-2">
+        <label className="block text-xs font-medium text-zinc-400">
+          Optional Article Requirements / Brief (applied when you click &ldquo;Write Now&rdquo;)
+        </label>
+        <textarea
+          rows={2}
+          value={customBrief}
+          onChange={(e) => setCustomBrief(e.target.value)}
+          placeholder="e.g., Include a US vs remote pricing comparison table, add a CTA to /book-demo, focus on Series A SaaS teams..."
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-500"
+        />
+      </div>
 
       {/* Keywords Table */}
       <div className="rounded-2xl border border-zinc-800 bg-[#111114] overflow-hidden">

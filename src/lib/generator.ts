@@ -492,6 +492,7 @@ export async function generateArticle(params: {
   siteId: string;
   keywordId?: string;
   customKeyword?: string;
+  customInstructions?: string;
 }) {
   await ensureDb();
   const site = await db.query.sites.findFirst({
@@ -527,6 +528,17 @@ export async function generateArticle(params: {
       site.name
     );
 
+    const combinedRequirements = [
+      site.customInstructions?.trim()
+        ? `Site-Wide Editorial Rules:\n${site.customInstructions.trim()}`
+        : "",
+      params.customInstructions?.trim()
+        ? `Article-Specific Requirements:\n${params.customInstructions.trim()}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
     const raw = await generateText({
       system: `You are a world-class human SEO & GEO (Generative Engine Optimization) editorial writer.
 You write authoritative, deeply practical, unmistakably human-sounding long-form articles designed to rank #1 on Google AND get cited by ChatGPT, Perplexity, and Google AI Overviews.
@@ -541,7 +553,7 @@ Site Description: ${site.description}
 Target Audience: ${site.targetAudience}
 Brand Voice: ${site.brandVoice}
 Language: ${site.language}
-
+${combinedRequirements ? `\nCustom Requirements (MUST FOLLOW):\n${combinedRequirements}\n` : ""}
 Internal Links Available (naturally weave 2 to 4 relevant Markdown links [Anchor Text](URL) into the article body where helpful — NEVER invent fake URLs):
 ${internalLinkCandidates.length > 0 ? internalLinkCandidates.join("\n") : `- ${site.name} Homepage: ${site.url}`}
 
@@ -771,6 +783,121 @@ export async function humanizeArticleById(articleId: string) {
     targetKeyword: existing.targetKeyword,
     tldr: humanizedTldr,
     markdown: humanizedMarkdown,
+    faqCount: Array.isArray(faqs) ? faqs.length : 0,
+    siteUrl: site?.url || "",
+    siteName: site?.name || "",
+    brandVoice: site?.brandVoice || "Clear, practical, and conversational",
+    targetAudience: site?.targetAudience || "General readers",
+    language: site?.language || "English",
+    internalLinkCandidates,
+  });
+
+  const html = await marked.parse(audited.markdown);
+  const score = audited.score;
+
+  const nowIso = new Date().toISOString();
+  await db
+    .update(articles)
+    .set({
+      title: audited.title,
+      metaDescription: audited.metaDescription,
+      tldr: audited.tldr,
+      markdown: audited.markdown,
+      html,
+      wordCount: score.wordCount,
+      internalLinksCount: score.internalLinksCount,
+      seoScore: score.seoScore,
+      geoScore: score.geoScore,
+      aiDetectionScore: score.aiDetectionScore,
+      scoreBreakdown: JSON.stringify(score.checks),
+      updatedAt: nowIso,
+    })
+    .where(eq(articles.id, articleId));
+
+  const updated = await db.query.articles.findFirst({
+    where: eq(articles.id, articleId),
+  });
+
+  return {
+    article: updated,
+    humanScore: score.humanScore,
+    aiDetectionScore: score.aiDetectionScore,
+  };
+}
+
+export async function reviseArticleById(
+  articleId: string,
+  instructions: string
+) {
+  await ensureDb();
+  const trimmed = instructions.trim();
+  if (!trimmed) {
+    throw new Error("Please enter improvement instructions.");
+  }
+
+  const existing = await db.query.articles.findFirst({
+    where: eq(articles.id, articleId),
+  });
+  if (!existing) {
+    throw new Error("Article not found.");
+  }
+
+  const site = await db.query.sites.findFirst({
+    where: eq(sites.id, existing.siteId),
+  });
+
+  const internalLinkCandidates = site
+    ? await getInternalLinkCandidates(site.id, site.url, site.name)
+    : [];
+
+  const revisedRaw = await generateText({
+    system: `You are a veteran human SEO & GEO managing editor revising an existing blog article based on specific user requirements.
+Apply ALL requested improvements thoroughly and naturally while keeping the article unmistakably human-written.
+${HUMAN_WRITING_RULES}
+Return ONLY the complete updated Markdown article body — no preamble, no commentary, and no wrapping code fences.`,
+    prompt: `Revise the blog article below according to the user's requirements.
+
+Article Title: "${existing.title}"
+Target Keyword: "${existing.targetKeyword}"
+Site: ${site?.name || ""} (${site?.url || ""})
+Brand Voice: ${site?.brandVoice || "Clear, practical, and conversational"}
+Target Audience: ${site?.targetAudience || "General readers"}
+Language: ${site?.language || "English"}
+${site?.customInstructions?.trim() ? `\nSite-Wide Editorial Rules:\n${site.customInstructions.trim()}\n` : ""}
+USER IMPROVEMENT REQUIREMENTS (MUST APPLY):
+${trimmed}
+
+Preservation Rules:
+1. Preserve ALL existing Markdown internal links [Anchor Text](URL) unless the user explicitly asked to change them.
+2. Preserve existing Markdown tables and the FAQ section at the end (you may add/update content as requested).
+3. Do NOT add an H1 title at the top.
+4. Keep natural exact mentions of "${existing.targetKeyword}" (at least 2 times) and maintain at least 1,250+ words of depth.
+5. Output ONLY the full revised Markdown body.
+
+--- CURRENT ARTICLE ---
+${existing.markdown}`,
+    jsonMode: false,
+    temperature: 0.68,
+    maxTokens: 7500,
+  });
+
+  const revisedMarkdown = revisedRaw
+    .trim()
+    .replace(/^```(?:markdown|md)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  if (!revisedMarkdown || revisedMarkdown.length < 300) {
+    throw new Error("AI returned an invalid or empty revision.");
+  }
+
+  const faqs = JSON.parse(existing.faqJson || "[]");
+  const audited = await ensureAuditPasses({
+    title: existing.title,
+    metaDescription: existing.metaDescription,
+    targetKeyword: existing.targetKeyword,
+    tldr: existing.tldr,
+    markdown: revisedMarkdown,
     faqCount: Array.isArray(faqs) ? faqs.length : 0,
     siteUrl: site?.url || "",
     siteName: site?.name || "",

@@ -65,6 +65,8 @@ export async function PATCH(
     updateData.targetAudience = body.targetAudience.trim();
   if (typeof body.brandVoice === "string")
     updateData.brandVoice = body.brandVoice.trim();
+  if (typeof body.customInstructions === "string")
+    updateData.customInstructions = body.customInstructions.trim();
   if (typeof body.language === "string")
     updateData.language = body.language.trim();
   if (typeof body.autopilotEnabled === "boolean")

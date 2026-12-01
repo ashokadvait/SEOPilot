@@ -29,6 +29,10 @@ export async function POST(request: Request) {
       siteId: body.siteId,
       keywordId: body.keywordId,
       customKeyword: body.customKeyword,
+      customInstructions:
+        typeof body.customInstructions === "string"
+          ? body.customInstructions
+          : undefined,
     });
     return NextResponse.json({ article }, { status: 201 });
   } catch (err) {

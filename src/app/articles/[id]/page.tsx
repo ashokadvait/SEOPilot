@@ -16,6 +16,8 @@ import {
   ExternalLink,
   Check,
   Sparkles,
+  Wand2,
+  Undo2,
 } from "lucide-react";
 
 interface ArticleDetail {
@@ -66,6 +68,16 @@ export default function ArticleStudioPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [humanizing, setHumanizing] = useState(false);
+  const [revising, setRevising] = useState(false);
+  const [showImprove, setShowImprove] = useState(false);
+  const [improvePrompt, setImprovePrompt] = useState("");
+  const [previousSnapshot, setPreviousSnapshot] = useState<{
+    title: string;
+    slug: string;
+    metaDescription: string;
+    tldr: string;
+    markdown: string;
+  } | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [banner, setBanner] = useState<{
@@ -135,6 +147,61 @@ export default function ArticleStudioPage() {
       }
     } finally {
       setHumanizing(false);
+    }
+  };
+
+  const handleRevise = async () => {
+    if (!article || !improvePrompt.trim()) return;
+    setRevising(true);
+    setBanner(null);
+    const snapshot = {
+      title: article.title,
+      slug: article.slug,
+      metaDescription: article.metaDescription,
+      tldr: article.tldr,
+      markdown: article.markdown,
+    };
+    try {
+      const res = await fetch(`/api/articles/${article.id}/revise`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instructions: improvePrompt.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: json.error || "Revision failed" });
+      } else {
+        setPreviousSnapshot(snapshot);
+        setArticle(json.article);
+        setImprovePrompt("");
+        setBanner({
+          type: "ok",
+          text: `Applied your requirements & re-audited! (SEO ${json.article.seoScore}/100 • GEO ${json.article.geoScore}/100 • AI ${json.aiDetectionScore}%)`,
+        });
+      }
+    } finally {
+      setRevising(false);
+    }
+  };
+
+  const handleUndoRevision = async () => {
+    if (!article || !previousSnapshot) return;
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/articles/${article.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(previousSnapshot),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        setArticle(json.article);
+        setPreviousSnapshot(null);
+        setBanner({ type: "ok", text: "Reverted to previous version." });
+      }
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -274,6 +341,18 @@ ${art.markdown}
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
+            onClick={() => setShowImprove((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+              showImprove
+                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                : "border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+            }`}
+          >
+            <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+            Improve with AI
+          </button>
+
+          <button
             onClick={handleHumanize}
             disabled={humanizing}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 disabled:opacity-50 text-xs font-medium text-violet-200 cursor-pointer"
@@ -324,13 +403,97 @@ ${art.markdown}
 
       {banner && (
         <div
-          className={`rounded-xl border px-4 py-3 text-sm ${
+          className={`rounded-xl border px-4 py-3 text-sm flex items-center justify-between gap-3 ${
             banner.type === "ok"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
               : "border-rose-500/30 bg-rose-500/10 text-rose-200"
           }`}
         >
-          {banner.text}
+          <span>{banner.text}</span>
+          {previousSnapshot && banner.type === "ok" && (
+            <button
+              onClick={handleUndoRevision}
+              disabled={saving}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-400/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-200 shrink-0 cursor-pointer"
+            >
+              <Undo2 className="h-3 w-3" /> Undo
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Improve with AI Panel */}
+      {showImprove && (
+        <div className="rounded-2xl border border-emerald-500/30 bg-[#111114] p-5 space-y-3 max-w-4xl">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Wand2 className="h-4 w-4 text-emerald-400" />
+              Improve Article with Custom Requirements
+            </div>
+            {previousSnapshot && (
+              <button
+                onClick={handleUndoRevision}
+                disabled={saving || revising}
+                className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              >
+                <Undo2 className="h-3.5 w-3.5" /> Undo Last Change
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-zinc-400">
+            Describe what to add, change, or refine. The AI will apply your
+            requirements while preserving internal links, tables, human tone,
+            and SEO/GEO/AI audit checks.
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              "Add a real-world case study with concrete numbers",
+              "Add a clear CTA section at the end",
+              "Add a pricing & ROI comparison breakdown",
+              "Make the intro punchier and more direct",
+              "Add a practical step-by-step implementation checklist",
+            ].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() =>
+                  setImprovePrompt((prev) =>
+                    prev.trim() ? `${prev.trim()}\n- ${chip}` : chip
+                  )
+                }
+                className="px-2.5 py-1 rounded-md border border-zinc-800 bg-zinc-900 hover:border-zinc-700 hover:text-zinc-100 text-[11px] text-zinc-400 cursor-pointer"
+              >
+                + {chip}
+              </button>
+            ))}
+          </div>
+          <textarea
+            rows={3}
+            value={improvePrompt}
+            onChange={(e) => setImprovePrompt(e.target.value)}
+            placeholder="e.g., Add a section comparing freelance vs agency costs, mention our free 15-min audit CTA at the end, and replace generic examples with B2B SaaS ones..."
+            className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              onClick={() => setShowImprove(false)}
+              className="px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-300 cursor-pointer"
+            >
+              Close
+            </button>
+            <button
+              onClick={handleRevise}
+              disabled={revising || !improvePrompt.trim()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs cursor-pointer"
+            >
+              {revising ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5" />
+              )}
+              {revising ? "Applying & Auditing..." : "Apply Requirements"}
+            </button>
+          </div>
         </div>
       )}
 
