@@ -35,6 +35,7 @@ export function scoreArticle(params: {
   markdown: string;
   faqCount: number;
   siteUrl: string;
+  coverImageAlt?: string;
 }): ScoreResult {
   const words = params.markdown
     .replace(/[#*`>\-\[\]()]/g, " ")
@@ -115,6 +116,20 @@ export function scoreArticle(params: {
       passed: !kwLower || kwOccurrences >= 2,
       detail: `${kwOccurrences} mentions`,
     },
+    ...(params.coverImageAlt !== undefined
+      ? [
+          {
+            category: "seo" as const,
+            label: "Cover Image SEO Alt Text (15-135 chars)",
+            passed:
+              params.coverImageAlt.trim().length >= 15 &&
+              params.coverImageAlt.trim().length <= 135,
+            detail: params.coverImageAlt.trim()
+              ? `${params.coverImageAlt.trim().length} chars`
+              : "Missing alt text",
+          },
+        ]
+      : []),
     // GEO (AI Search) checks
     {
       category: "geo",

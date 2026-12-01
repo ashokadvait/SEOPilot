@@ -101,6 +101,10 @@ export async function ensureDb() {
         json_ld TEXT NOT NULL DEFAULT '{}',
         cover_svg TEXT NOT NULL DEFAULT '',
         cover_image_url TEXT NOT NULL DEFAULT '',
+        cover_image_alt TEXT NOT NULL DEFAULT '',
+        cover_image_title TEXT NOT NULL DEFAULT '',
+        cover_image_caption TEXT NOT NULL DEFAULT '',
+        cover_image_filename TEXT NOT NULL DEFAULT '',
         internal_links_count INTEGER NOT NULL DEFAULT 0,
         word_count INTEGER NOT NULL DEFAULT 0,
         seo_score INTEGER NOT NULL DEFAULT 0,
@@ -150,6 +154,21 @@ export async function ensureDb() {
       );
     } catch {
       // Column already exists
+    }
+
+    for (const col of [
+      "cover_image_alt",
+      "cover_image_title",
+      "cover_image_caption",
+      "cover_image_filename",
+    ]) {
+      try {
+        await client.execute(
+          `ALTER TABLE articles ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`
+        );
+      } catch {
+        // Column already exists
+      }
     }
 
     const existing = await db.query.settings.findFirst();

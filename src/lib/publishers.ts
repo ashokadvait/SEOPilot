@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { eq } from "drizzle-orm";
 import { db, ensureDb } from "@/db";
 import { articles, keywords, sites, type Article, type Site } from "@/db/schema";
@@ -249,6 +251,67 @@ export function markdownToPortableText(markdown: string) {
   return blocks;
 }
 
+function mimeFromExt(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".svg") return "image/svg+xml";
+  return "application/octet-stream";
+}
+
+async function resolveCoverImageAsset(article: Article): Promise<{
+  buffer: Buffer;
+  contentType: string;
+  filename: string;
+} | null> {
+  if (article.coverImageUrl) {
+    try {
+      if (article.coverImageUrl.startsWith("/uploads/")) {
+        const baseName = path.basename(article.coverImageUrl);
+        const fullPath = path.join(process.cwd(), "public", "uploads", baseName);
+        const buffer = await fs.readFile(fullPath);
+        const ext = path.extname(baseName) || ".webp";
+        const filename = article.coverImageFilename || `${article.slug}${ext}`;
+        return {
+          buffer,
+          contentType: mimeFromExt(baseName),
+          filename,
+        };
+      }
+      if (
+        article.coverImageUrl.startsWith("http://") ||
+        article.coverImageUrl.startsWith("https://")
+      ) {
+        const res = await fetch(article.coverImageUrl);
+        if (res.ok) {
+          const contentType =
+            res.headers.get("content-type")?.split(";")[0]?.trim() ||
+            "image/jpeg";
+          const buffer = Buffer.from(await res.arrayBuffer());
+          const filename =
+            article.coverImageFilename || `${article.slug}.jpg`;
+          return { buffer, contentType, filename };
+        }
+      }
+    } catch {
+      // Fall through to SVG fallback
+    }
+  }
+
+  if (article.coverSvg) {
+    return {
+      buffer: Buffer.from(article.coverSvg, "utf8"),
+      contentType: "image/svg+xml",
+      filename: `${article.slug}.svg`,
+    };
+  }
+
+  return null;
+}
+
 async function publishToSanity(
   article: Article,
   site: Site,
@@ -261,21 +324,22 @@ async function publishToSanity(
   const apiVersion = "v2024-01-01";
   const baseApi = `https://${config.projectId}.api.sanity.io/${apiVersion}`;
 
-  // 1. Optional: upload SVG cover image to Sanity Assets
+  // 1. Upload custom cover image (or fallback SVG) to Sanity Assets
   let mainImageField: Record<string, unknown> | undefined;
-  if (article.coverSvg) {
+  const coverAsset = await resolveCoverImageAsset(article);
+  if (coverAsset) {
     try {
       const uploadRes = await fetch(
         `${baseApi}/assets/images/${encodeURIComponent(config.dataset)}?filename=${encodeURIComponent(
-          `${article.slug}.svg`
+          coverAsset.filename
         )}`,
         {
           method: "POST",
           headers: {
             Authorization: `Bearer ${config.apiToken}`,
-            "Content-Type": "image/svg+xml",
+            "Content-Type": coverAsset.contentType,
           },
-          body: article.coverSvg,
+          body: new Uint8Array(coverAsset.buffer),
         }
       );
       if (uploadRes.ok) {
@@ -284,7 +348,10 @@ async function publishToSanity(
         if (assetId) {
           mainImageField = {
             _type: "image",
-            alt: article.title,
+            alt: article.coverImageAlt || article.title,
+            ...(article.coverImageCaption
+              ? { caption: article.coverImageCaption }
+              : {}),
             asset: {
               _type: "reference",
               _ref: assetId,
@@ -366,8 +433,48 @@ async function publishToWordPress(
     throw new Error("WordPress Site URL, Username, and Application Password are required.");
   }
 
-  const endpoint = `${config.siteUrl.replace(/\/$/, "")}/wp-json/wp/v2/posts`;
+  const baseWp = config.siteUrl.replace(/\/$/, "");
+  const endpoint = `${baseWp}/wp-json/wp/v2/posts`;
   const auth = Buffer.from(`${config.username}:${config.appPassword}`).toString("base64");
+
+  // Upload featured image if a custom cover image is set
+  let featuredMediaId: number | undefined;
+  const coverAsset = article.coverImageUrl
+    ? await resolveCoverImageAsset(article)
+    : null;
+  if (coverAsset) {
+    try {
+      const mediaRes = await fetch(`${baseWp}/wp-json/wp/v2/media`, {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": coverAsset.contentType,
+          "Content-Disposition": `attachment; filename="${coverAsset.filename}"`,
+        },
+        body: new Uint8Array(coverAsset.buffer),
+      });
+      if (mediaRes.ok) {
+        const mediaData = await mediaRes.json();
+        if (mediaData?.id) {
+          featuredMediaId = Number(mediaData.id);
+          await fetch(`${baseWp}/wp-json/wp/v2/media/${featuredMediaId}`, {
+            method: "POST",
+            headers: {
+              Authorization: `Basic ${auth}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              alt_text: article.coverImageAlt || article.title,
+              title: article.coverImageTitle || article.title,
+              caption: article.coverImageCaption || "",
+            }),
+          });
+        }
+      }
+    } catch {
+      // Non-fatal: continue publishing post even if featured image upload fails
+    }
+  }
 
   const res = await fetch(endpoint, {
     method: "POST",
@@ -381,6 +488,7 @@ async function publishToWordPress(
       excerpt: article.metaDescription,
       content: article.html || article.markdown,
       status: config.status || "publish",
+      ...(featuredMediaId ? { featured_media: featuredMediaId } : {}),
     }),
   });
 
@@ -422,9 +530,15 @@ async function publishToWebhook(
       faqs: JSON.parse(article.faqJson || "[]"),
       jsonLd: JSON.parse(article.jsonLd || "{}"),
       coverSvg: article.coverSvg,
+      coverImageUrl: article.coverImageUrl,
+      coverImageAlt: article.coverImageAlt,
+      coverImageTitle: article.coverImageTitle,
+      coverImageCaption: article.coverImageCaption,
+      coverImageFilename: article.coverImageFilename,
       wordCount: article.wordCount,
       seoScore: article.seoScore,
       geoScore: article.geoScore,
+      aiDetectionScore: article.aiDetectionScore,
     },
   });
 

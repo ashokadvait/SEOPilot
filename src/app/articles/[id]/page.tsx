@@ -18,6 +18,9 @@ import {
   Sparkles,
   Wand2,
   Undo2,
+  Upload,
+  Image as ImageIcon,
+  X,
 } from "lucide-react";
 
 interface ArticleDetail {
@@ -32,6 +35,11 @@ interface ArticleDetail {
   html: string;
   jsonLd: string;
   coverSvg: string;
+  coverImageUrl: string;
+  coverImageAlt: string;
+  coverImageTitle: string;
+  coverImageCaption: string;
+  coverImageFilename: string;
   internalLinksCount: number;
   wordCount: number;
   seoScore: number;
@@ -67,6 +75,9 @@ export default function ArticleStudioPage() {
   );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingImageSeo, setSavingImageSeo] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [humanizing, setHumanizing] = useState(false);
   const [revising, setRevising] = useState(false);
   const [showImprove, setShowImprove] = useState(false);
@@ -205,6 +216,106 @@ export default function ArticleStudioPage() {
     }
   };
 
+  const handleImageUpload = async (file: File) => {
+    if (!article) return;
+    setUploadingImage(true);
+    setBanner(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      if (article.coverImageAlt) formData.append("alt", article.coverImageAlt);
+      if (article.coverImageTitle)
+        formData.append("title", article.coverImageTitle);
+      if (article.coverImageCaption)
+        formData.append("caption", article.coverImageCaption);
+      if (article.coverImageFilename)
+        formData.append("filename", article.coverImageFilename);
+
+      const res = await fetch(`/api/articles/${article.id}/image`, {
+        method: "POST",
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: json.error || "Image upload failed" });
+      } else {
+        setArticle(json.article);
+        setBanner({
+          type: "ok",
+          text: `Cover image uploaded (${json.article.coverImageFilename}) & JSON-LD updated!`,
+        });
+      }
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleRemoveImage = async () => {
+    if (!article) return;
+    setUploadingImage(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/articles/${article.id}/image`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (res.ok) {
+        setArticle(json.article);
+        setBanner({ type: "ok", text: "Custom cover image removed." });
+      }
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleSaveImageSeo = async () => {
+    if (!article) return;
+    setSavingImageSeo(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/articles/${article.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          coverImageUrl: article.coverImageUrl,
+          coverImageAlt: article.coverImageAlt,
+          coverImageTitle: article.coverImageTitle,
+          coverImageCaption: article.coverImageCaption,
+          coverImageFilename: article.coverImageFilename,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        setArticle(json.article);
+        setBanner({
+          type: "ok",
+          text: "Image SEO metadata saved & JSON-LD schema updated!",
+        });
+      }
+    } finally {
+      setSavingImageSeo(false);
+    }
+  };
+
+  const handleAutoFillImageSeo = () => {
+    if (!article) return;
+    const ext =
+      article.coverImageFilename?.match(/\.[a-z0-9]+$/i)?.[0] || ".webp";
+    const baseSlug = (article.slug || "blog-cover").slice(0, 70);
+    const alt = `${article.title}${
+      article.targetKeyword &&
+      !article.title.toLowerCase().includes(article.targetKeyword.toLowerCase())
+        ? ` — ${article.targetKeyword}`
+        : ""
+    }`.slice(0, 125);
+    setArticle({
+      ...article,
+      coverImageAlt: alt,
+      coverImageTitle: article.title,
+      coverImageFilename: `${baseSlug}${ext}`,
+    });
+  };
+
   const handlePublish = async () => {
     if (!article) return;
     setPublishing(true);
@@ -232,7 +343,15 @@ export default function ArticleStudioPage() {
 title: "${art.title.replace(/"/g, '\\"')}"
 slug: "${art.slug}"
 description: "${art.metaDescription.replace(/"/g, '\\"')}"
-keyword: "${art.targetKeyword.replace(/"/g, '\\"')}"
+keyword: "${art.targetKeyword.replace(/"/g, '\\"')}"${
+    art.coverImageUrl
+      ? `\ncoverImage: "${art.coverImageUrl.replace(/"/g, '\\"')}"\ncoverImageAlt: "${(art.coverImageAlt || art.title).replace(/"/g, '\\"')}"${
+          art.coverImageCaption
+            ? `\ncoverImageCaption: "${art.coverImageCaption.replace(/"/g, '\\"')}"`
+            : ""
+        }`
+      : ""
+  }
 ---
 
 > **TL;DR:** ${art.tldr}
@@ -524,12 +643,222 @@ ${art.markdown}
       {/* Preview Tab */}
       {tab === "preview" && (
         <div className="space-y-6">
-          {article.coverSvg && (
-            <div
-              className="rounded-2xl overflow-hidden border border-zinc-800 max-w-3xl"
-              dangerouslySetInnerHTML={{ __html: article.coverSvg }}
-            />
-          )}
+          {/* Drag & Drop Cover Image + Image SEO Studio */}
+          <div className="rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-4 max-w-3xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                <ImageIcon className="h-4 w-4 text-emerald-400" />
+                Blog Cover Image &amp; Image SEO
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAutoFillImageSeo}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-[11px] font-medium text-zinc-300 cursor-pointer"
+                >
+                  <Sparkles className="h-3 w-3 text-emerald-400" />
+                  Auto-Fill SEO
+                </button>
+                {article.coverImageUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveImage}
+                    disabled={uploadingImage}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-medium text-rose-300 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" /> Remove
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Drag & Drop Zone */}
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const droppedFile = e.dataTransfer.files?.[0];
+                if (droppedFile) {
+                  handleImageUpload(droppedFile);
+                }
+              }}
+              className={`relative block rounded-xl border-2 border-dashed transition-colors overflow-hidden cursor-pointer ${
+                dragActive
+                  ? "border-emerald-400 bg-emerald-500/10"
+                  : "border-zinc-700 hover:border-zinc-500 bg-zinc-950/60"
+              }`}
+            >
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    handleImageUpload(file);
+                    e.target.value = "";
+                  }
+                }}
+              />
+
+              {article.coverImageUrl ? (
+                <div className="relative group">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={article.coverImageUrl}
+                    alt={article.coverImageAlt || article.title}
+                    title={article.coverImageTitle || article.title}
+                    className="w-full max-h-[380px] object-cover"
+                  />
+                  <div className="absolute inset-0 bg-zinc-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5 text-zinc-100">
+                    <Upload className="h-6 w-6 text-emerald-400" />
+                    <span className="text-xs font-semibold">
+                      Drop a new image or click to replace
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-10 px-6 flex flex-col items-center justify-center text-center gap-2">
+                  {uploadingImage ? (
+                    <Loader2 className="h-7 w-7 text-emerald-400 animate-spin" />
+                  ) : (
+                    <div className="h-11 w-11 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center">
+                      <Upload className="h-5 w-5 text-emerald-400" />
+                    </div>
+                  )}
+                  <div className="text-sm font-medium text-zinc-200">
+                    {uploadingImage
+                      ? "Uploading cover image..."
+                      : "Drag & drop your blog cover image here"}
+                  </div>
+                  <div className="text-xs text-zinc-400">
+                    or click to browse • PNG, JPG, WebP, AVIF (max 10 MB, ideal 1200×630)
+                  </div>
+                </div>
+              )}
+            </label>
+
+            {article.coverImageCaption && article.coverImageUrl && (
+              <p className="text-xs text-zinc-400 italic text-center -mt-2">
+                {article.coverImageCaption}
+              </p>
+            )}
+
+            {/* Image SEO Metadata Fields */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              <div className="md:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-zinc-400">
+                    Alt Text (SEO &amp; Accessibility)
+                  </label>
+                  <span
+                    className={`text-[11px] font-mono ${
+                      (article.coverImageAlt || "").trim().length >= 15 &&
+                      (article.coverImageAlt || "").trim().length <= 135
+                        ? "text-emerald-400"
+                        : "text-amber-400"
+                    }`}
+                  >
+                    {(article.coverImageAlt || "").trim().length}/125 chars
+                  </span>
+                </div>
+                <input
+                  value={article.coverImageAlt || ""}
+                  onChange={(e) =>
+                    setArticle({ ...article, coverImageAlt: e.target.value })
+                  }
+                  placeholder="Describe the image clearly and include your target keyword naturally..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  Image Title Attribute
+                </label>
+                <input
+                  value={article.coverImageTitle || ""}
+                  onChange={(e) =>
+                    setArticle({ ...article, coverImageTitle: e.target.value })
+                  }
+                  placeholder="SEO title for the image"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  SEO Filename (used on CMS upload)
+                </label>
+                <input
+                  value={article.coverImageFilename || ""}
+                  onChange={(e) =>
+                    setArticle({
+                      ...article,
+                      coverImageFilename: e.target.value,
+                    })
+                  }
+                  placeholder="keyword-rich-filename.webp"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 font-mono placeholder:text-zinc-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  Caption (optional figcaption)
+                </label>
+                <input
+                  value={article.coverImageCaption || ""}
+                  onChange={(e) =>
+                    setArticle({
+                      ...article,
+                      coverImageCaption: e.target.value,
+                    })
+                  }
+                  placeholder="Short caption or credit under the image"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  Or External Image URL
+                </label>
+                <input
+                  value={article.coverImageUrl || ""}
+                  onChange={(e) =>
+                    setArticle({ ...article, coverImageUrl: e.target.value })
+                  }
+                  placeholder="https://... or /uploads/..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 font-mono placeholder:text-zinc-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-zinc-500">
+                Synced with JSON-LD <code className="text-zinc-400">ImageObject</code>, MDX frontmatter, and Sanity/WordPress uploads.
+              </span>
+              <button
+                type="button"
+                onClick={handleSaveImageSeo}
+                disabled={savingImageSeo}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs shrink-0 cursor-pointer"
+              >
+                {savingImageSeo ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                Save Image SEO
+              </button>
+            </div>
+          </div>
 
           {article.tldr && (
             <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4 max-w-3xl">

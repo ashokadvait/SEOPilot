@@ -59,6 +59,58 @@ export async function PATCH(
   const tldr = typeof body.tldr === "string" ? body.tldr.trim() : existing.tldr;
   const markdown =
     typeof body.markdown === "string" ? body.markdown : existing.markdown;
+  const coverImageUrl =
+    typeof body.coverImageUrl === "string"
+      ? body.coverImageUrl.trim()
+      : existing.coverImageUrl;
+  const coverImageAlt =
+    typeof body.coverImageAlt === "string"
+      ? body.coverImageAlt.trim()
+      : existing.coverImageAlt;
+  const coverImageTitle =
+    typeof body.coverImageTitle === "string"
+      ? body.coverImageTitle.trim()
+      : existing.coverImageTitle;
+  const coverImageCaption =
+    typeof body.coverImageCaption === "string"
+      ? body.coverImageCaption.trim()
+      : existing.coverImageCaption;
+  const coverImageFilename =
+    typeof body.coverImageFilename === "string"
+      ? body.coverImageFilename.trim()
+      : existing.coverImageFilename;
+
+  let jsonLd = existing.jsonLd;
+  try {
+    const parsedLd = JSON.parse(existing.jsonLd || "{}");
+    const graph = Array.isArray(parsedLd["@graph"]) ? parsedLd["@graph"] : null;
+    const articleNode = graph?.find(
+      (n: Record<string, unknown>) => n["@type"] === "Article"
+    );
+    if (articleNode) {
+      articleNode.headline = title;
+      articleNode.description = metaDescription;
+      if (coverImageUrl) {
+        const siteBase = (site?.url || "").replace(/\/$/, "");
+        const fullUrl =
+          coverImageUrl.startsWith("http://") ||
+          coverImageUrl.startsWith("https://")
+            ? coverImageUrl
+            : `${siteBase}${coverImageUrl.startsWith("/") ? "" : "/"}${coverImageUrl}`;
+        articleNode.image = {
+          "@type": "ImageObject",
+          url: fullUrl,
+          ...(coverImageAlt ? { description: coverImageAlt } : {}),
+          ...(coverImageCaption ? { caption: coverImageCaption } : {}),
+        };
+      } else {
+        delete articleNode.image;
+      }
+      jsonLd = JSON.stringify(parsedLd, null, 2);
+    }
+  } catch {
+    // Keep existing jsonLd if invalid
+  }
 
   const html = await marked.parse(markdown);
   const faqs = JSON.parse(existing.faqJson || "[]");
@@ -70,6 +122,7 @@ export async function PATCH(
     markdown,
     faqCount: Array.isArray(faqs) ? faqs.length : 0,
     siteUrl: site?.url || "",
+    coverImageAlt,
   });
 
   await db
@@ -81,6 +134,12 @@ export async function PATCH(
       tldr,
       markdown,
       html,
+      jsonLd,
+      coverImageUrl,
+      coverImageAlt,
+      coverImageTitle,
+      coverImageCaption,
+      coverImageFilename,
       wordCount: score.wordCount,
       internalLinksCount: score.internalLinksCount,
       seoScore: score.seoScore,
