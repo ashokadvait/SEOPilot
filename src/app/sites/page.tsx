@@ -37,6 +37,7 @@ export default function SitesPage() {
   const [url, setUrl] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [existingSiteId, setExistingSiteId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -57,6 +58,7 @@ export default function SitesPage() {
     if (!url.trim()) return;
     setCreating(true);
     setError(null);
+    setExistingSiteId(null);
     try {
       const res = await fetch("/api/sites", {
         method: "POST",
@@ -66,6 +68,9 @@ export default function SitesPage() {
       const json = await res.json();
       if (!res.ok) {
         setError(json.error || "Could not analyze site");
+        if (json.existingSiteId) {
+          setExistingSiteId(json.existingSiteId);
+        }
       } else {
         setUrl("");
         router.push(`/sites/${json.site.id}`);
@@ -101,7 +106,13 @@ export default function SitesPage() {
           <input
             type="text"
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => {
+              setUrl(e.target.value);
+              if (error) {
+                setError(null);
+                setExistingSiteId(null);
+              }
+            }}
             placeholder="https://yourwebsite.com"
             className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
           />
@@ -123,7 +134,22 @@ export default function SitesPage() {
             )}
           </button>
         </div>
-        {error && <p className="text-xs text-rose-400">{error}</p>}
+        {error && (
+          <p className="text-xs text-rose-400">
+            {error}
+            {existingSiteId && (
+              <>
+                {" "}
+                <Link
+                  href={`/sites/${existingSiteId}`}
+                  className="underline text-emerald-400 hover:text-emerald-300"
+                >
+                  Open existing site →
+                </Link>
+              </>
+            )}
+          </p>
+        )}
       </form>
 
       {/* Sites Grid */}

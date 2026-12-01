@@ -47,7 +47,7 @@ export async function ensureDb() {
       CREATE TABLE IF NOT EXISTS sites (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        url TEXT NOT NULL,
+        url TEXT NOT NULL UNIQUE,
         niche TEXT NOT NULL DEFAULT '',
         description TEXT NOT NULL DEFAULT '',
         target_audience TEXT NOT NULL DEFAULT '',
@@ -125,6 +125,14 @@ export async function ensureDb() {
         log TEXT NOT NULL DEFAULT '[]'
       );
     `);
+
+    try {
+      await client.execute(
+        `CREATE UNIQUE INDEX IF NOT EXISTS sites_url_unique ON sites (url)`
+      );
+    } catch {
+      // Ignore if legacy duplicate rows already exist; API-level checks prevent new duplicates
+    }
 
     const existing = await db.query.settings.findFirst();
     if (!existing) {

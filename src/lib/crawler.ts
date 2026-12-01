@@ -26,6 +26,13 @@ export function normalizeUrl(raw: string): string {
   return parsed.origin;
 }
 
+export function getCanonicalDomain(raw: string): string {
+  const origin = normalizeUrl(raw);
+  const parsed = new URL(origin);
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  return parsed.port ? `${host}:${parsed.port}` : host;
+}
+
 async function fetchWithTimeout(url: string, timeoutMs = 8000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

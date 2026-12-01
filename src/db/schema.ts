@@ -14,7 +14,7 @@ export const settings = sqliteTable("settings", {
 export const sites = sqliteTable("sites", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
-  url: text("url").notNull(),
+  url: text("url").notNull().unique(),
   niche: text("niche").notNull().default(""),
   description: text("description").notNull().default(""),
   targetAudience: text("target_audience").notNull().default(""),

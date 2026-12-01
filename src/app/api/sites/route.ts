@@ -3,7 +3,7 @@ import { NextResponse, connection } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { db, ensureDb } from "@/db";
 import { articles, keywords, sitePages, sites } from "@/db/schema";
-import { crawlAndAnalyzeSite, normalizeUrl } from "@/lib/crawler";
+import { crawlAndAnalyzeSite, getCanonicalDomain, normalizeUrl } from "@/lib/crawler";
 
 export async function GET() {
   await connection();
@@ -39,7 +39,42 @@ export async function POST(request: Request) {
     await ensureDb();
     const body = await request.json();
     const url = normalizeUrl(body.url || "");
+    const canonicalDomain = getCanonicalDomain(url);
+
+    const findExistingSite = async () => {
+      const existingSites = await db.query.sites.findMany();
+      return existingSites.find((s) => {
+        try {
+          return getCanonicalDomain(s.url) === canonicalDomain;
+        } catch {
+          return s.url.toLowerCase() === url.toLowerCase();
+        }
+      });
+    };
+
+    const existingBeforeCrawl = await findExistingSite();
+    if (existingBeforeCrawl) {
+      return NextResponse.json(
+        {
+          error: `A site for "${canonicalDomain}" already exists.`,
+          existingSiteId: existingBeforeCrawl.id,
+        },
+        { status: 409 }
+      );
+    }
+
     const analysis = await crawlAndAnalyzeSite(url);
+
+    const existingAfterCrawl = await findExistingSite();
+    if (existingAfterCrawl) {
+      return NextResponse.json(
+        {
+          error: `A site for "${canonicalDomain}" already exists.`,
+          existingSiteId: existingAfterCrawl.id,
+        },
+        { status: 409 }
+      );
+    }
 
     const now = new Date().toISOString();
     const siteId = crypto.randomUUID();
