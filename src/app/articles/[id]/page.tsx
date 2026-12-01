@@ -15,6 +15,7 @@ import {
   XCircle,
   ExternalLink,
   Check,
+  Sparkles,
 } from "lucide-react";
 
 interface ArticleDetail {
@@ -33,6 +34,7 @@ interface ArticleDetail {
   wordCount: number;
   seoScore: number;
   geoScore: number;
+  aiDetectionScore: number;
   scoreBreakdown: string;
   status: string;
   publishedUrl: string;
@@ -50,7 +52,7 @@ interface ScoreCheck {
   label: string;
   passed: boolean;
   detail: string;
-  category: "seo" | "geo";
+  category: "seo" | "geo" | "human";
 }
 
 export default function ArticleStudioPage() {
@@ -63,6 +65,7 @@ export default function ArticleStudioPage() {
   );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [humanizing, setHumanizing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [banner, setBanner] = useState<{
@@ -109,6 +112,29 @@ export default function ArticleStudioPage() {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleHumanize = async () => {
+    if (!article) return;
+    setHumanizing(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/articles/${article.id}/humanize`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: json.error || "Humanization failed" });
+      } else {
+        setArticle(json.article);
+        setBanner({
+          type: "ok",
+          text: `Article humanized & audited! (AI Detection: ${json.aiDetectionScore}%)`,
+        });
+      }
+    } finally {
+      setHumanizing(false);
     }
   };
 
@@ -217,6 +243,18 @@ ${art.markdown}
             <span className="text-indigo-400 font-semibold">
               GEO {article.geoScore}/100
             </span>
+            <span>•</span>
+            <span
+              className={`font-semibold ${
+                article.aiDetectionScore <= 20
+                  ? "text-emerald-400"
+                  : article.aiDetectionScore <= 45
+                    ? "text-amber-400"
+                    : "text-rose-400"
+              }`}
+            >
+              AI {article.aiDetectionScore}%
+            </span>
             {article.publishedUrl && (
               <>
                 <span>•</span>
@@ -235,6 +273,19 @@ ${art.markdown}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            onClick={handleHumanize}
+            disabled={humanizing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 disabled:opacity-50 text-xs font-medium text-violet-200 cursor-pointer"
+          >
+            {humanizing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+            )}
+            {humanizing ? "Humanizing..." : "Humanize"}
+          </button>
+
           <button
             onClick={handleCopyMdx}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-200 cursor-pointer"
@@ -289,7 +340,7 @@ ${art.markdown}
           [
             { id: "preview", label: "Preview" },
             { id: "edit", label: "Edit Markdown" },
-            { id: "audit", label: "SEO & GEO Audit" },
+            { id: "audit", label: "SEO, GEO & AI Audit" },
             { id: "schema", label: "JSON-LD Schema" },
           ] as const
         ).map((t) => (
@@ -421,46 +472,99 @@ ${art.markdown}
         </div>
       )}
 
-      {/* SEO & GEO Audit Tab */}
+      {/* SEO, GEO & AI Audit Tab */}
       {tab === "audit" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-4xl">
-          {(["seo", "geo"] as const).map((cat) => (
-            <div
-              key={cat}
-              className="rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-zinc-100 uppercase">
-                  {cat === "seo"
-                    ? "Google SEO Checklist"
-                    : "AI Search (GEO) Checklist"}
-                </h3>
-                <span className="text-sm font-bold text-emerald-400">
-                  {cat === "seo" ? article.seoScore : article.geoScore}/100
-                </span>
+        <div className="space-y-4 max-w-4xl">
+          {checks.some((c) => !c.passed) && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+              <div className="text-xs text-amber-200">
+                {checks.filter((c) => !c.passed).length} checklist item(s) need
+                attention. Run Auto-Fix &amp; Humanize to repair all failing
+                checks automatically.
               </div>
-              <div className="space-y-2.5">
-                {checks
-                  .filter((c) => c.category === cat)
-                  .map((c) => (
-                    <div
-                      key={c.label}
-                      className="flex items-start justify-between gap-3 text-xs border-t border-zinc-800/70 pt-2.5"
-                    >
-                      <div className="flex items-center gap-2">
-                        {c.passed ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-amber-400 shrink-0" />
-                        )}
-                        <span className="text-zinc-200">{c.label}</span>
-                      </div>
-                      <span className="text-zinc-400 shrink-0">{c.detail}</span>
-                    </div>
-                  ))}
-              </div>
+              <button
+                onClick={handleHumanize}
+                disabled={humanizing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 font-semibold text-xs shrink-0 cursor-pointer"
+              >
+                {humanizing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {humanizing ? "Fixing & Humanizing..." : "Auto-Fix & Humanize"}
+              </button>
             </div>
-          ))}
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {(["seo", "geo", "human"] as const)
+              .filter(
+                (cat) =>
+                  cat !== "human" || checks.some((c) => c.category === "human")
+              )
+              .map((cat) => {
+                const catChecks = checks.filter((c) => c.category === cat);
+                const badgeText =
+                  cat === "seo"
+                    ? `${article.seoScore}/100`
+                    : cat === "geo"
+                      ? `${article.geoScore}/100`
+                      : `AI ${article.aiDetectionScore}%`;
+                const badgeColor =
+                  cat === "human"
+                    ? article.aiDetectionScore <= 20
+                      ? "text-emerald-400"
+                      : article.aiDetectionScore <= 45
+                        ? "text-amber-400"
+                        : "text-rose-400"
+                    : "text-emerald-400";
+                return (
+                  <div
+                    key={cat}
+                    className={`rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-3 ${
+                      cat === "human" ? "md:col-span-2" : ""
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-zinc-100 uppercase">
+                        {cat === "seo"
+                          ? "Google SEO Checklist"
+                          : cat === "geo"
+                            ? "AI Search (GEO) Checklist"
+                            : "AI Detection & Humanization Checklist"}
+                      </h3>
+                      <span className={`text-sm font-bold ${badgeColor}`}>
+                        {badgeText}
+                      </span>
+                    </div>
+                    <div className="space-y-2.5">
+                      {catChecks.map((c) => (
+                        <div
+                          key={c.label}
+                          className="flex items-start justify-between gap-3 text-xs border-t border-zinc-800/70 pt-2.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            {c.passed ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-amber-400 shrink-0" />
+                            )}
+                            <span className="text-zinc-200">{c.label}</span>
+                          </div>
+                          <span
+                            className="text-zinc-400 text-right max-w-[55%] truncate"
+                            title={c.detail}
+                          >
+                            {c.detail}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
         </div>
       )}
 

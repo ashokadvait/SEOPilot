@@ -83,6 +83,7 @@ export const articles = sqliteTable("articles", {
   wordCount: integer("word_count").notNull().default(0),
   seoScore: integer("seo_score").notNull().default(0),
   geoScore: integer("geo_score").notNull().default(0),
+  aiDetectionScore: integer("ai_detection_score").notNull().default(0),
   scoreBreakdown: text("score_breakdown").notNull().default("{}"),
   status: text("status").notNull().default("draft"), // draft | published | failed
   publishedUrl: text("published_url").notNull().default(""),

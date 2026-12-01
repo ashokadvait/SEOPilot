@@ -59,7 +59,7 @@ export async function runAutopilot(options?: { forceNextQueued?: boolean }) {
         });
         articlesGenerated++;
         logs.push(
-          `[${site.name}] Generated "${article.title}" (${article.wordCount} words, SEO ${article.seoScore}, GEO ${article.geoScore}).`
+          `[${site.name}] Generated "${article.title}" (${article.wordCount} words, SEO ${article.seoScore}, GEO ${article.geoScore}, AI ${article.aiDetectionScore}%).`
         );
 
         if (site.autoPublish && site.cmsType !== "none") {

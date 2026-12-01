@@ -4,6 +4,13 @@ import { marked } from "marked";
 import { db, ensureDb } from "@/db";
 import { articles, keywords, sitePages, sites } from "@/db/schema";
 import { extractJson, generateText } from "./ai";
+import {
+  analyzeHumanization,
+  HUMAN_WRITING_RULES,
+  humanizeMarkdown,
+  humanizeTldr,
+  reduceExcessEmDashes,
+} from "./humanizer";
 import { generateCoverSvg, scoreArticle, slugify } from "./seo-scorer";
 
 interface GeneratedKeywordItem {
@@ -27,6 +34,357 @@ function addDays(base: Date, days: number): string {
   const d = new Date(base);
   d.setDate(d.getDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+async function getInternalLinkCandidates(siteId: string, siteUrl: string, siteName: string) {
+  const crawled = await db.query.sitePages.findMany({
+    where: eq(sitePages.siteId, siteId),
+    limit: 20,
+  });
+  const prevArticles = await db.query.articles.findMany({
+    where: eq(articles.siteId, siteId),
+    orderBy: [desc(articles.createdAt)],
+    limit: 10,
+  });
+
+  const base = siteUrl.replace(/\/$/, "");
+  const list = [
+    ...crawled.map((p) => `- ${p.title || p.url}: ${p.url}`),
+    ...prevArticles
+      .filter((a) => a.publishedUrl || a.slug)
+      .map(
+        (a) =>
+          `- ${a.title}: ${a.publishedUrl || `${base}/${a.slug}`}`
+      ),
+  ].slice(0, 20);
+
+  if (list.length < 2 && base) {
+    list.push(`- ${siteName} Homepage: ${base}`);
+    list.push(`- ${siteName} Blog: ${base}/blog`);
+  }
+  return list;
+}
+
+function enforceMetaDescriptionLength(meta: string): string {
+  const cleaned = meta.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= 165) return cleaned;
+
+  // Prefer keeping complete sentences if they fit within 115-165 chars
+  const sentences = cleaned.match(/[^.!?]+[.!?]+/g) || [];
+  let acc = "";
+  for (const s of sentences) {
+    const next = (acc + " " + s.trim()).trim();
+    if (next.length <= 165) {
+      acc = next;
+    } else {
+      break;
+    }
+  }
+  if (acc.length >= 115 && acc.length <= 165) {
+    return acc;
+  }
+
+  // Otherwise trim cleanly at a word boundary <= 160 chars
+  let cut = cleaned.slice(0, 160);
+  const lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace > 115) {
+    cut = cut.slice(0, lastSpace);
+  }
+  cut = cut.replace(/[,;:\-–—\s]+$/, "");
+  if (!/[.!?]$/.test(cut)) {
+    cut += ".";
+  }
+  return cut;
+}
+
+function ensureKeywordMentions(markdown: string, targetKeyword: string): string {
+  const kw = targetKeyword.trim();
+  if (!kw) return markdown;
+
+  const countMentions = (text: string) =>
+    text.toLowerCase().split(kw.toLowerCase()).length - 1;
+
+  if (countMentions(markdown) >= 2) return markdown;
+
+  let updated = markdown;
+  const kwLower = kw.toLowerCase();
+  const isHowTo = kwLower.startsWith("how to ");
+
+  // 1. Add a natural mention at the end of the opening intro (before first ## heading)
+  if (countMentions(updated) < 2) {
+    const firstH2 = updated.search(/^##\s+/m);
+    const introSentence = isHowTo
+      ? `Here's a grounded look at ${kwLower} without wasting months on trial and error.`
+      : `Here's a practical breakdown of ${kwLower} and what actually works in the field.`;
+
+    if (firstH2 > 0) {
+      const before = updated.slice(0, firstH2).trimEnd();
+      const after = updated.slice(firstH2);
+      updated = `${before}\n\n${introSentence}\n\n${after}`;
+    } else {
+      updated = `${introSentence}\n\n${updated}`;
+    }
+  }
+
+  // 2. If still < 2 mentions, add a natural mention right before the FAQ section (or at the end)
+  if (countMentions(updated) < 2) {
+    const faqIdx = updated.search(/^##\s*(?:frequently asked questions|faq)/im);
+    const closingSentence = isHowTo
+      ? `When you put these steps together, ${kwLower} becomes a repeatable system rather than guesswork.`
+      : `Put these pieces together and ${kwLower} becomes far easier to execute consistently.`;
+
+    if (faqIdx > 0) {
+      const before = updated.slice(0, faqIdx).trimEnd();
+      const after = updated.slice(faqIdx);
+      updated = `${before}\n\n${closingSentence}\n\n${after}`;
+    } else {
+      updated = `${updated.trimEnd()}\n\n${closingSentence}`;
+    }
+  }
+
+  return updated;
+}
+
+async function ensureAuditPasses(params: {
+  title: string;
+  metaDescription: string;
+  targetKeyword: string;
+  tldr: string;
+  markdown: string;
+  faqCount: number;
+  siteUrl: string;
+  siteName: string;
+  brandVoice: string;
+  targetAudience: string;
+  language: string;
+  internalLinkCandidates: string[];
+}) {
+  let title = params.title;
+  let metaDescription = params.metaDescription;
+  let tldr = params.tldr;
+  let markdown = params.markdown;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // Deterministic instant fixes
+    metaDescription = enforceMetaDescriptionLength(metaDescription);
+    const preHuman = analyzeHumanization(markdown);
+    if (preHuman.emDashCount > preHuman.emDashLimit) {
+      markdown = reduceExcessEmDashes(markdown, preHuman.emDashLimit);
+    }
+
+    const currentScore = scoreArticle({
+      title,
+      metaDescription,
+      targetKeyword: params.targetKeyword,
+      tldr,
+      markdown,
+      faqCount: params.faqCount,
+      siteUrl: params.siteUrl,
+    });
+
+    const failed = currentScore.checks.filter((c) => !c.passed);
+    if (failed.length === 0) {
+      return { title, metaDescription, tldr, markdown, score: currentScore };
+    }
+
+    const failedLabels = new Set(failed.map((f) => f.label));
+
+    // 1. Repair metadata fields if any failed
+    const needsMetaFix =
+      failedLabels.has("SEO Title Length (40-68 chars)") ||
+      failedLabels.has("Target Keyword in Title") ||
+      failedLabels.has("Meta Description (115-165 chars)") ||
+      failedLabels.has("Direct Answer / TL;DR Summary");
+
+    if (needsMetaFix) {
+      try {
+        const metaRaw = await generateText({
+          system:
+            "You are a precise SEO & GEO editor. Fix ONLY the metadata constraints listed below and return valid JSON with keys: title, metaDescription, tldr.",
+          prompt: `Fix these metadata audit failures for target keyword "${params.targetKeyword}" (${params.language}):
+Failed checks:
+${failed
+  .filter((f) =>
+    [
+      "SEO Title Length (40-68 chars)",
+      "Target Keyword in Title",
+      "Meta Description (115-165 chars)",
+      "Direct Answer / TL;DR Summary",
+    ].includes(f.label)
+  )
+  .map((f) => `- ${f.label}: currently ${f.detail}`)
+  .join("\n")}
+
+Current values:
+- title: "${title}"
+- metaDescription: "${metaDescription}"
+- tldr: "${tldr}"
+
+Strict rules:
+- title MUST be 45–64 characters and MUST contain the exact substring "${params.targetKeyword}" (case-insensitive).
+- metaDescription MUST be 130–155 characters.
+- tldr MUST be 110–260 characters, direct, and free of AI clichés.
+Return ONLY JSON: { "title": "...", "metaDescription": "...", "tldr": "..." }`,
+          jsonMode: true,
+          temperature: 0.4,
+          maxTokens: 600,
+        });
+        const fixedMeta = extractJson<{
+          title?: string;
+          metaDescription?: string;
+          tldr?: string;
+        }>(metaRaw);
+        if (fixedMeta.title?.trim()) title = fixedMeta.title.trim();
+        if (fixedMeta.metaDescription?.trim()) {
+          metaDescription = enforceMetaDescriptionLength(
+            fixedMeta.metaDescription.trim()
+          );
+        }
+        if (fixedMeta.tldr?.trim()) tldr = fixedMeta.tldr.trim();
+      } catch {
+        // Keep existing metadata if repair call fails
+      }
+    }
+
+    // 2. Repair markdown body if any body/humanization checks failed
+    const bodyFailed = failed.filter(
+      (f) =>
+        ![
+          "SEO Title Length (40-68 chars)",
+          "Target Keyword in Title",
+          "Meta Description (115-165 chars)",
+          "Direct Answer / TL;DR Summary",
+          "Structured FAQ Section (4+ Q&As)",
+        ].includes(f.label)
+    );
+
+    if (bodyFailed.length > 0) {
+      const humanNow = analyzeHumanization(markdown);
+      const fixInstructions: string[] = [];
+
+      for (const f of bodyFailed) {
+        if (f.label.includes("Long-Form Depth")) {
+          fixInstructions.push(
+            `Expand the article with concrete examples, practical steps, and real-world details so total length is at least 1,400 words (currently ${f.detail}).`
+          );
+        } else if (f.label.includes("Structured Headings")) {
+          fixInstructions.push(
+            `Ensure there are at least 5 clear ## H2 and ### H3 headings.`
+          );
+        } else if (f.label.includes("Smart Internal Links")) {
+          fixInstructions.push(
+            `Naturally weave at least 2–3 Markdown links [Anchor Text](URL) pointing to ${params.siteUrl} using ONLY these URLs:\n${params.internalLinkCandidates.slice(0, 8).join("\n")}`
+          );
+        } else if (f.label.includes("Natural Keyword Density")) {
+          fixInstructions.push(
+            `Include the EXACT verbatim phrase "${params.targetKeyword}" (word-for-word, same spelling and hyphenation, do NOT paraphrase) naturally at least 2–3 times in the article body (e.g., once in the intro and once in a middle section).`
+          );
+        } else if (f.label.includes("Comparison / Data Table")) {
+          fixInstructions.push(
+            `Add one clean, helpful Markdown comparison/reference table (with | Header | and | --- | separator rows).`
+          );
+        } else if (f.label.includes("Scannable Lists")) {
+          fixInstructions.push(
+            `Include scannable bullet points or numbered steps in relevant sections.`
+          );
+        } else if (f.label.includes("AI Clichés")) {
+          fixInstructions.push(
+            `Remove EVERY occurrence of these AI cliché phrases and replace with plain, natural human phrasing: ${humanNow.flaggedCliches.join(", ")}.`
+          );
+        } else if (f.label.includes("Sentence Rhythm")) {
+          fixInstructions.push(
+            `Dramatically vary sentence lengths (target burstiness std dev >= 6.5): combine short 4–7 word punchy sentences with longer 20–28 word explanations.`
+          );
+        } else if (f.label.includes("Em-Dash")) {
+          fixInstructions.push(
+            `Replace em-dashes (—) with commas, periods, or parentheses so at most ${humanNow.emDashLimit} remain.`
+          );
+        } else if (f.label.includes("Low AI Detection")) {
+          fixInstructions.push(
+            `Rewrite stiff or formulaic passages to lower AI detection risk below 15%: use natural contractions (don't, it's, you'll), remove "- **Bold:**" bullet repetition, remove "Not only... but also" / "Whether you're..." templates, and vary sentence length.`
+          );
+        }
+      }
+
+      try {
+        const repairedRaw = await generateText({
+          system: `You are a senior human SEO/GEO editor performing a targeted audit repair pass.
+Fix EVERY listed audit issue while preserving all already-passing elements (links, tables, headings, FAQs, word count, and natural human tone).
+${HUMAN_WRITING_RULES}
+Return ONLY the complete repaired Markdown body — no preamble, no commentary, no wrapping code fences.`,
+          prompt: `Repair this article so it passes ALL SEO, GEO, and AI Detection audit checks.
+
+Target Keyword: "${params.targetKeyword}"
+Site: ${params.siteName} (${params.siteUrl})
+Brand Voice: ${params.brandVoice}
+Target Audience: ${params.targetAudience}
+Language: ${params.language}
+
+REQUIRED FIXES:
+${fixInstructions.map((inst, i) => `${i + 1}. ${inst}`).join("\n")}
+
+Return ONLY the complete repaired Markdown body.
+
+--- CURRENT ARTICLE ---
+${markdown}`,
+          jsonMode: false,
+          temperature: 0.72,
+          maxTokens: 7500,
+        });
+
+        let candidate = repairedRaw
+          .trim()
+          .replace(/^```(?:markdown|md)?\s*/i, "")
+          .replace(/\s*```$/i, "")
+          .trim();
+
+        const candHuman = analyzeHumanization(candidate);
+        if (candHuman.emDashCount > candHuman.emDashLimit) {
+          candidate = reduceExcessEmDashes(candidate, candHuman.emDashLimit);
+        }
+
+        if (candidate.length > 500) {
+          const candScore = scoreArticle({
+            title,
+            metaDescription,
+            targetKeyword: params.targetKeyword,
+            tldr,
+            markdown: candidate,
+            faqCount: params.faqCount,
+            siteUrl: params.siteUrl,
+          });
+          const currPassed = currentScore.checks.filter((c) => c.passed).length;
+          const candPassed = candScore.checks.filter((c) => c.passed).length;
+
+          if (
+            candPassed > currPassed ||
+            (candPassed === currPassed &&
+              candScore.aiDetectionScore < currentScore.aiDetectionScore)
+          ) {
+            markdown = candidate;
+          }
+        }
+      } catch {
+        // Keep current markdown if repair call fails
+      }
+    }
+  }
+
+  // Final deterministic safeguards if LLM still fell slightly short
+  metaDescription = enforceMetaDescriptionLength(metaDescription);
+  markdown = ensureKeywordMentions(markdown, params.targetKeyword);
+
+  const finalScore = scoreArticle({
+    title,
+    metaDescription,
+    targetKeyword: params.targetKeyword,
+    tldr,
+    markdown,
+    faqCount: params.faqCount,
+    siteUrl: params.siteUrl,
+  });
+
+  return { title, metaDescription, tldr, markdown, score: finalScore };
 }
 
 export async function generateKeywordPlan(siteId: string, count = 30) {
@@ -163,32 +521,16 @@ export async function generateArticle(params: {
 
   try {
     // Gather internal link candidates from crawled pages + previously generated articles
-    const crawled = await db.query.sitePages.findMany({
-      where: eq(sitePages.siteId, site.id),
-      limit: 20,
-    });
-    const prevArticles = await db.query.articles.findMany({
-      where: eq(articles.siteId, site.id),
-      orderBy: [desc(articles.createdAt)],
-      limit: 10,
-    });
-
-    const internalLinkCandidates = [
-      ...crawled.map((p) => `- ${p.title || p.url}: ${p.url}`),
-      ...prevArticles
-        .filter((a) => a.publishedUrl || a.slug)
-        .map(
-          (a) =>
-            `- ${a.title}: ${
-              a.publishedUrl || `${site.url.replace(/\/$/, "")}/${a.slug}`
-            }`
-        ),
-    ].slice(0, 20);
+    const internalLinkCandidates = await getInternalLinkCandidates(
+      site.id,
+      site.url,
+      site.name
+    );
 
     const raw = await generateText({
-      system: `You are a world-class SEO & GEO (Generative Engine Optimization) editorial writer.
-You write authoritative, deeply practical, human-sounding long-form articles designed to rank #1 on Google AND get cited by ChatGPT, Perplexity, and Google AI Overviews.
-Never use robotic filler phrases like "In today's fast-paced digital landscape" or "In conclusion, ...".
+      system: `You are a world-class human SEO & GEO (Generative Engine Optimization) editorial writer.
+You write authoritative, deeply practical, unmistakably human-sounding long-form articles designed to rank #1 on Google AND get cited by ChatGPT, Perplexity, and Google AI Overviews.
+${HUMAN_WRITING_RULES}
 Return ONLY valid JSON matching the exact schema requested.`,
       prompt: `Write a comprehensive, publication-ready SEO + GEO article for "${site.name}" (${site.url}).
 
@@ -208,11 +550,12 @@ Requirements:
 2. Meta Description: 130-155 characters, includes target keyword and clear value proposition.
 3. TL;DR: A crisp 2-3 sentence direct answer summary optimized for AI Overviews & Perplexity citations.
 4. Markdown body: 1,400–2,000 words. Do NOT include the H1 title at the top (start with an engaging intro paragraph, then ## H2 and ### H3 sections). Include:
-   - Concrete examples, actionable steps, and practical frameworks
+   - Concrete examples, actionable steps, real-world tradeoffs, and practical frameworks
    - At least ONE clean Markdown comparison/reference table
-   - Scannable bullet points and bolded key takeaways
+   - Scannable bullet points and natural prose (avoid repeating "- **Label:** ..." on every bullet)
    - 2-4 natural internal links from the list above
-5. FAQs: 5 high-intent "People Also Ask" questions with clear, direct 2-3 sentence answers.
+   - Strictly follow all Human-First Editorial Style Rules (varied sentence lengths, natural contractions, zero AI clichés or robotic transitions)
+5. FAQs: 5 high-intent "People Also Ask" questions with clear, direct 2-3 sentence human-sounding answers.
 
 Return ONLY valid JSON with this exact shape:
 {
@@ -226,7 +569,7 @@ Return ONLY valid JSON with this exact shape:
   ]
 }`,
       jsonMode: true,
-      temperature: 0.65,
+      temperature: 0.7,
       maxTokens: 7500,
     });
 
@@ -234,7 +577,7 @@ Return ONLY valid JSON with this exact shape:
     const title = (parsed.title || targetKeyword).trim();
     const slug = slugify(parsed.slug || title);
     const metaDescription = (parsed.metaDescription || "").trim();
-    const tldr = (parsed.tldr || "").trim();
+    let tldr = (parsed.tldr || "").trim();
     const faqs = Array.isArray(parsed.faqs)
       ? parsed.faqs.filter((f) => f?.question && f?.answer)
       : [];
@@ -252,8 +595,24 @@ Return ONLY valid JSON with this exact shape:
       fullMarkdown = `${fullMarkdown}\n\n## Frequently Asked Questions\n\n${faqMd}`;
     }
 
-    const html = await marked.parse(fullMarkdown);
-    const score = scoreArticle({
+    // Pass 2: Dedicated editorial humanizer rewrite
+    fullMarkdown = await humanizeMarkdown({
+      markdown: fullMarkdown,
+      title,
+      targetKeyword,
+      brandVoice: site.brandVoice,
+      targetAudience: site.targetAudience,
+      language: site.language,
+    });
+
+    tldr = await humanizeTldr({
+      tldr,
+      brandVoice: site.brandVoice,
+      language: site.language,
+    });
+
+    // Pass 3: Self-healing audit pass to ensure all SEO, GEO & AI Detection checks pass
+    const audited = await ensureAuditPasses({
       title,
       metaDescription,
       targetKeyword,
@@ -261,11 +620,24 @@ Return ONLY valid JSON with this exact shape:
       markdown: fullMarkdown,
       faqCount: faqs.length,
       siteUrl: site.url,
+      siteName: site.name,
+      brandVoice: site.brandVoice,
+      targetAudience: site.targetAudience,
+      language: site.language,
+      internalLinkCandidates,
     });
+
+    const finalTitle = audited.title;
+    const finalMetaDescription = audited.metaDescription;
+    const finalTldr = audited.tldr;
+    fullMarkdown = audited.markdown;
+    const score = audited.score;
+
+    const html = await marked.parse(fullMarkdown);
 
     const readMinutes = Math.max(3, Math.round(score.wordCount / 220));
     const coverSvg = generateCoverSvg({
-      title,
+      title: finalTitle,
       siteName: site.name,
       keyword: targetKeyword,
       readMinutes,
@@ -277,8 +649,8 @@ Return ONLY valid JSON with this exact shape:
       "@graph": [
         {
           "@type": "Article",
-          headline: title,
-          description: metaDescription,
+          headline: finalTitle,
+          description: finalMetaDescription,
           datePublished: nowIso,
           dateModified: nowIso,
           publisher: {
@@ -312,11 +684,11 @@ Return ONLY valid JSON with this exact shape:
       id: articleId,
       siteId: site.id,
       keywordId: params.keywordId || null,
-      title,
+      title: finalTitle,
       slug,
-      metaDescription,
+      metaDescription: finalMetaDescription,
       targetKeyword,
-      tldr,
+      tldr: finalTldr,
       markdown: fullMarkdown,
       html,
       faqJson: JSON.stringify(faqs),
@@ -327,6 +699,7 @@ Return ONLY valid JSON with this exact shape:
       wordCount: score.wordCount,
       seoScore: score.seoScore,
       geoScore: score.geoScore,
+      aiDetectionScore: score.aiDetectionScore,
       scoreBreakdown: JSON.stringify(score.checks),
       status: "draft",
       publishedUrl: "",
@@ -357,5 +730,86 @@ Return ONLY valid JSON with this exact shape:
     }
     throw err;
   }
+}
+
+export async function humanizeArticleById(articleId: string) {
+  await ensureDb();
+  const existing = await db.query.articles.findFirst({
+    where: eq(articles.id, articleId),
+  });
+  if (!existing) {
+    throw new Error("Article not found.");
+  }
+
+  const site = await db.query.sites.findFirst({
+    where: eq(sites.id, existing.siteId),
+  });
+
+  const humanizedMarkdown = await humanizeMarkdown({
+    markdown: existing.markdown,
+    title: existing.title,
+    targetKeyword: existing.targetKeyword,
+    brandVoice: site?.brandVoice || "Clear, practical, and conversational",
+    targetAudience: site?.targetAudience || "General readers",
+    language: site?.language || "English",
+  });
+
+  const humanizedTldr = await humanizeTldr({
+    tldr: existing.tldr,
+    brandVoice: site?.brandVoice || "Clear, practical, and conversational",
+    language: site?.language || "English",
+  });
+
+  const internalLinkCandidates = site
+    ? await getInternalLinkCandidates(site.id, site.url, site.name)
+    : [];
+  const faqs = JSON.parse(existing.faqJson || "[]");
+
+  const audited = await ensureAuditPasses({
+    title: existing.title,
+    metaDescription: existing.metaDescription,
+    targetKeyword: existing.targetKeyword,
+    tldr: humanizedTldr,
+    markdown: humanizedMarkdown,
+    faqCount: Array.isArray(faqs) ? faqs.length : 0,
+    siteUrl: site?.url || "",
+    siteName: site?.name || "",
+    brandVoice: site?.brandVoice || "Clear, practical, and conversational",
+    targetAudience: site?.targetAudience || "General readers",
+    language: site?.language || "English",
+    internalLinkCandidates,
+  });
+
+  const html = await marked.parse(audited.markdown);
+  const score = audited.score;
+
+  const nowIso = new Date().toISOString();
+  await db
+    .update(articles)
+    .set({
+      title: audited.title,
+      metaDescription: audited.metaDescription,
+      tldr: audited.tldr,
+      markdown: audited.markdown,
+      html,
+      wordCount: score.wordCount,
+      internalLinksCount: score.internalLinksCount,
+      seoScore: score.seoScore,
+      geoScore: score.geoScore,
+      aiDetectionScore: score.aiDetectionScore,
+      scoreBreakdown: JSON.stringify(score.checks),
+      updatedAt: nowIso,
+    })
+    .where(eq(articles.id, articleId));
+
+  const updated = await db.query.articles.findFirst({
+    where: eq(articles.id, articleId),
+  });
+
+  return {
+    article: updated,
+    humanScore: score.humanScore,
+    aiDetectionScore: score.aiDetectionScore,
+  };
 }
 

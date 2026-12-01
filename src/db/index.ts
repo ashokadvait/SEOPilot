@@ -104,6 +104,7 @@ export async function ensureDb() {
         word_count INTEGER NOT NULL DEFAULT 0,
         seo_score INTEGER NOT NULL DEFAULT 0,
         geo_score INTEGER NOT NULL DEFAULT 0,
+        ai_detection_score INTEGER NOT NULL DEFAULT 0,
         score_breakdown TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'draft',
         published_url TEXT NOT NULL DEFAULT '',
@@ -132,6 +133,14 @@ export async function ensureDb() {
       );
     } catch {
       // Ignore if legacy duplicate rows already exist; API-level checks prevent new duplicates
+    }
+
+    try {
+      await client.execute(
+        `ALTER TABLE articles ADD COLUMN ai_detection_score INTEGER NOT NULL DEFAULT 0`
+      );
+    } catch {
+      // Column already exists
     }
 
     const existing = await db.query.settings.findFirst();

@@ -85,6 +85,7 @@ export async function PATCH(
       internalLinksCount: score.internalLinksCount,
       seoScore: score.seoScore,
       geoScore: score.geoScore,
+      aiDetectionScore: score.aiDetectionScore,
       scoreBreakdown: JSON.stringify(score.checks),
       updatedAt: new Date().toISOString(),
     })

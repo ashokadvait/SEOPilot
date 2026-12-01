@@ -28,6 +28,7 @@ interface DashboardData {
     publishedArticles: number;
     avgSeoScore: number;
     avgGeoScore: number;
+    avgAiDetectionScore: number;
   };
   sites: Array<{
     id: string;
@@ -44,6 +45,7 @@ interface DashboardData {
     wordCount: number;
     seoScore: number;
     geoScore: number;
+    aiDetectionScore: number;
     status: string;
     publishedCms: string;
     createdAt: string;
@@ -61,14 +63,24 @@ interface DashboardData {
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [runningAutopilot, setRunningAutopilot] = useState(false);
   const [runMessage, setRunMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await fetch("/api/dashboard");
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Dashboard failed to load (${res.status}): ${text.slice(0, 140)}`);
+      }
       const json = await res.json();
       setData(json);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Failed to load dashboard"
+      );
     } finally {
       setLoading(false);
     }
@@ -108,11 +120,29 @@ export default function DashboardPage() {
     }
   };
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="flex items-center justify-center h-64 text-zinc-400 gap-2">
         <Loader2 className="h-5 w-5 animate-spin" />
         Loading OpenAutoSEO...
+      </div>
+    );
+  }
+
+  if (loadError || !data) {
+    return (
+      <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-6 text-sm text-rose-200 space-y-3">
+        <div className="font-semibold">Failed to load dashboard</div>
+        <div className="text-xs text-rose-300/80">{loadError || "No data returned."}</div>
+        <button
+          onClick={() => {
+            setLoading(true);
+            load();
+          }}
+          className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium text-rose-100 cursor-pointer"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -290,16 +320,28 @@ export default function DashboardPage() {
 
         <div className="rounded-xl border border-zinc-800 bg-[#111114] p-5">
           <div className="flex items-center justify-between text-zinc-400 text-xs font-medium mb-2">
-            <span>Avg SEO / GEO Score</span>
+            <span>Avg SEO / GEO / AI</span>
             <Sparkles className="h-4 w-4 text-zinc-500" />
           </div>
           <div className="text-2xl font-bold text-zinc-50">
             {data.stats.avgSeoScore}
             <span className="text-sm text-zinc-500 font-normal"> / </span>
             <span className="text-indigo-400">{data.stats.avgGeoScore}</span>
+            <span className="text-sm text-zinc-500 font-normal"> / </span>
+            <span
+              className={
+                data.stats.avgAiDetectionScore <= 20
+                  ? "text-teal-400"
+                  : data.stats.avgAiDetectionScore <= 45
+                    ? "text-amber-400"
+                    : "text-rose-400"
+              }
+            >
+              {data.stats.avgAiDetectionScore}%
+            </span>
           </div>
           <div className="text-xs text-zinc-400 mt-1">
-            Google SEO & AI Search readiness
+            SEO, GEO &amp; AI detection risk
           </div>
         </div>
       </div>
@@ -353,6 +395,17 @@ export default function DashboardPage() {
                     </span>
                     <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-500/15 text-indigo-300">
                       GEO {art.geoScore}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                        art.aiDetectionScore <= 20
+                          ? "bg-teal-500/15 text-teal-300"
+                          : art.aiDetectionScore <= 45
+                            ? "bg-amber-500/15 text-amber-300"
+                            : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      AI {art.aiDetectionScore}%
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-md text-[11px] font-medium capitalize ${

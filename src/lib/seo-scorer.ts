@@ -1,13 +1,17 @@
+import { analyzeHumanization } from "./humanizer";
+
 export interface ScoreCheck {
   label: string;
   passed: boolean;
   detail: string;
-  category: "seo" | "geo";
+  category: "seo" | "geo" | "human";
 }
 
 export interface ScoreResult {
   seoScore: number;
   geoScore: number;
+  humanScore: number;
+  aiDetectionScore: number;
   wordCount: number;
   internalLinksCount: number;
   checks: ScoreCheck[];
@@ -62,6 +66,8 @@ export function scoreArticle(params: {
   const kwOccurrences = kwLower
     ? bodyLower.split(kwLower).length - 1
     : 0;
+
+  const human = analyzeHumanization(params.markdown);
 
   const checks: ScoreCheck[] = [
     // SEO checks
@@ -134,10 +140,39 @@ export function scoreArticle(params: {
       passed: hasLists,
       detail: hasLists ? "Bullet/numbered lists found" : "Missing lists",
     },
+    // AI Detection & Humanization checks
+    {
+      category: "human",
+      label: "Low AI Detection Score (≤ 20%)",
+      passed: human.aiDetectionScore <= 20,
+      detail: `${human.aiDetectionScore}% AI risk`,
+    },
+    {
+      category: "human",
+      label: "Free of AI Clichés & Filler",
+      passed: human.clicheCount === 0,
+      detail:
+        human.clicheCount === 0
+          ? "Clean (0 clichés)"
+          : `${human.clicheCount} found: ${human.flaggedCliches.slice(0, 3).join(", ")}`,
+    },
+    {
+      category: "human",
+      label: "Natural Sentence Rhythm (Burstiness)",
+      passed: human.sentenceStdDev >= 5.5,
+      detail: `Std dev ${human.sentenceStdDev} (target 5.5+)`,
+    },
+    {
+      category: "human",
+      label: "Restrained Em-Dash Usage",
+      passed: human.emDashCount <= human.emDashLimit,
+      detail: `${human.emDashCount} used (max ${human.emDashLimit})`,
+    },
   ];
 
   const seoChecks = checks.filter((c) => c.category === "seo");
   const geoChecks = checks.filter((c) => c.category === "geo");
+  const humanChecks = checks.filter((c) => c.category === "human");
 
   const seoScore = Math.round(
     (seoChecks.filter((c) => c.passed).length / seoChecks.length) * 100
@@ -145,10 +180,15 @@ export function scoreArticle(params: {
   const geoScore = Math.round(
     (geoChecks.filter((c) => c.passed).length / geoChecks.length) * 100
   );
+  const humanScore = Math.round(
+    (humanChecks.filter((c) => c.passed).length / humanChecks.length) * 100
+  );
 
   return {
     seoScore,
     geoScore,
+    humanScore,
+    aiDetectionScore: human.aiDetectionScore,
     wordCount,
     internalLinksCount,
     checks,

@@ -34,6 +34,14 @@ export async function GET() {
         )
       : 0;
 
+  const avgAiDetectionScore =
+    allArticles.length > 0
+      ? Math.round(
+          allArticles.reduce((sum, a) => sum + a.aiDetectionScore, 0) /
+            allArticles.length
+        )
+      : 0;
+
   return NextResponse.json({
     hasApiKey: Boolean(settingsRow?.aiApiKey),
     aiProvider: settingsRow?.aiProvider || "gemini",
@@ -47,6 +55,7 @@ export async function GET() {
         .length,
       avgSeoScore,
       avgGeoScore,
+      avgAiDetectionScore,
     },
     sites: allSites,
     recentArticles: allArticles.slice(0, 8),

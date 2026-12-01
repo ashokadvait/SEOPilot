@@ -14,6 +14,7 @@ interface ArticleListItem {
   internalLinksCount: number;
   seoScore: number;
   geoScore: number;
+  aiDetectionScore: number;
   status: string;
   publishedCms: string;
   publishedUrl: string;
@@ -96,6 +97,17 @@ export default function ArticlesPage() {
                 </span>
                 <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-500/15 text-indigo-300">
                   GEO {art.geoScore}
+                </span>
+                <span
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold ${
+                    art.aiDetectionScore <= 20
+                      ? "bg-teal-500/15 text-teal-300"
+                      : art.aiDetectionScore <= 45
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "bg-rose-500/15 text-rose-300"
+                  }`}
+                >
+                  AI {art.aiDetectionScore}%
                 </span>
                 <span
                   className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize ${
