@@ -53,6 +53,7 @@ export async function ensureDb() {
         target_audience TEXT NOT NULL DEFAULT '',
         brand_voice TEXT NOT NULL DEFAULT 'Authoritative, clear, practical, and helpful',
         custom_instructions TEXT NOT NULL DEFAULT '',
+        competitor_domains TEXT NOT NULL DEFAULT '[]',
         language TEXT NOT NULL DEFAULT 'English',
         autopilot_enabled INTEGER NOT NULL DEFAULT 0,
         auto_publish INTEGER NOT NULL DEFAULT 0,
@@ -75,11 +76,17 @@ export async function ensureDb() {
       CREATE TABLE IF NOT EXISTS keywords (
         id TEXT PRIMARY KEY,
         site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        title TEXT NOT NULL DEFAULT '',
         keyword TEXT NOT NULL,
+        secondary_keywords TEXT NOT NULL DEFAULT '[]',
+        rationale TEXT NOT NULL DEFAULT '',
         cluster TEXT NOT NULL DEFAULT 'General',
         intent TEXT NOT NULL DEFAULT 'informational',
         difficulty TEXT NOT NULL DEFAULT 'low',
         priority INTEGER NOT NULL DEFAULT 70,
+        recommended_min_mentions INTEGER NOT NULL DEFAULT 4,
+        recommended_max_mentions INTEGER NOT NULL DEFAULT 9,
+        competitor_data TEXT NOT NULL DEFAULT '{}',
         scheduled_date TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued',
         article_id TEXT,
@@ -94,6 +101,8 @@ export async function ensureDb() {
         slug TEXT NOT NULL,
         meta_description TEXT NOT NULL DEFAULT '',
         target_keyword TEXT NOT NULL DEFAULT '',
+        secondary_keywords TEXT NOT NULL DEFAULT '[]',
+        competitor_data TEXT NOT NULL DEFAULT '{}',
         tldr TEXT NOT NULL DEFAULT '',
         markdown TEXT NOT NULL,
         html TEXT NOT NULL DEFAULT '',
@@ -166,6 +175,25 @@ export async function ensureDb() {
         await client.execute(
           `ALTER TABLE articles ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`
         );
+      } catch {
+        // Column already exists
+      }
+    }
+
+    const extraAlterStatements = [
+      `ALTER TABLE sites ADD COLUMN competitor_domains TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE keywords ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE keywords ADD COLUMN secondary_keywords TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE keywords ADD COLUMN rationale TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE keywords ADD COLUMN recommended_min_mentions INTEGER NOT NULL DEFAULT 4`,
+      `ALTER TABLE keywords ADD COLUMN recommended_max_mentions INTEGER NOT NULL DEFAULT 9`,
+      `ALTER TABLE keywords ADD COLUMN competitor_data TEXT NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE articles ADD COLUMN secondary_keywords TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE articles ADD COLUMN competitor_data TEXT NOT NULL DEFAULT '{}'`,
+    ];
+    for (const stmt of extraAlterStatements) {
+      try {
+        await client.execute(stmt);
       } catch {
         // Column already exists
       }

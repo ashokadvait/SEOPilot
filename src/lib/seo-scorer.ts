@@ -1,4 +1,23 @@
 import { analyzeHumanization } from "./humanizer";
+import { calculateSafeKeywordRange, normalizeKeyword } from "./keyword-research";
+
+export interface KeywordUsageAnalysis {
+  exactCount: number;
+  densityPercent: number;
+  safeMinMentions: number;
+  safeMaxMentions: number;
+  idealMentions: number;
+  status: "under" | "optimal" | "stuffed";
+  placements: {
+    inTitle: boolean;
+    inMeta: boolean;
+    inFirst120Words: boolean;
+    inHeadings: boolean;
+    inSlug: boolean;
+  };
+  secondaryKeywordsFound: string[];
+  secondaryKeywordsMissing: string[];
+}
 
 export interface ScoreCheck {
   label: string;
@@ -14,7 +33,109 @@ export interface ScoreResult {
   aiDetectionScore: number;
   wordCount: number;
   internalLinksCount: number;
+  keywordUsage: KeywordUsageAnalysis;
   checks: ScoreCheck[];
+}
+
+export function analyzeKeywordUsage(params: {
+  title: string;
+  slug?: string;
+  metaDescription: string;
+  targetKeyword: string;
+  secondaryKeywords?: string[];
+  markdown: string;
+  recommendedMinMentions?: number;
+  recommendedMaxMentions?: number;
+}): KeywordUsageAnalysis {
+  const words = params.markdown
+    .replace(/[#*`>\-\[\]()]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const wordCount = words.length;
+
+  const kwLower = params.targetKeyword.toLowerCase().trim();
+  const kwWordCount = Math.max(
+    1,
+    normalizeKeyword(params.targetKeyword).split(" ").filter(Boolean).length
+  );
+  const bodyLower = params.markdown.toLowerCase();
+  const exactCount = kwLower ? bodyLower.split(kwLower).length - 1 : 0;
+  const densityPercent =
+    wordCount > 0 && kwLower
+      ? Number((((exactCount * kwWordCount) / wordCount) * 100).toFixed(2))
+      : 0;
+
+  const computedBudget = calculateSafeKeywordRange({
+    keyword: params.targetKeyword,
+    targetWordCount: Math.max(wordCount, 1200),
+  });
+  const safeMinMentions =
+    params.recommendedMinMentions && params.recommendedMinMentions > 0
+      ? params.recommendedMinMentions
+      : computedBudget.minMentions;
+  const safeMaxMentions =
+    params.recommendedMaxMentions && params.recommendedMaxMentions >= safeMinMentions
+      ? params.recommendedMaxMentions
+      : computedBudget.maxMentions;
+
+  let status: "under" | "optimal" | "stuffed" = "optimal";
+  if (kwLower) {
+    if (exactCount < safeMinMentions) {
+      status = "under";
+    } else if (
+      exactCount > safeMaxMentions ||
+      densityPercent > computedBudget.stuffingThresholdDensity
+    ) {
+      status = "stuffed";
+    }
+  }
+
+  const first120Words = words.slice(0, 120).join(" ").toLowerCase();
+  const headingLines = (params.markdown.match(/^#{2,3}\s+.+$/gm) || []).join(" ").toLowerCase();
+  const slugLower = (params.slug || slugify(params.title)).toLowerCase();
+  const kwSlug = slugify(params.targetKeyword);
+
+  // For heading placement, allow exact phrase OR all core tokens (>=2 words) in headings
+  const kwTokens = normalizeKeyword(params.targetKeyword)
+    .split(" ")
+    .filter((w) => w.length > 2);
+  const inHeadings =
+    !kwLower ||
+    headingLines.includes(kwLower) ||
+    (kwTokens.length >= 2 &&
+      kwTokens.filter((t) => headingLines.includes(t)).length >=
+        Math.ceil(kwTokens.length * 0.7));
+
+  const secondary = (params.secondaryKeywords || [])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const secondaryKeywordsFound: string[] = [];
+  const secondaryKeywordsMissing: string[] = [];
+  for (const sk of secondary) {
+    if (bodyLower.includes(sk.toLowerCase())) {
+      secondaryKeywordsFound.push(sk);
+    } else {
+      secondaryKeywordsMissing.push(sk);
+    }
+  }
+
+  return {
+    exactCount,
+    densityPercent,
+    safeMinMentions,
+    safeMaxMentions,
+    idealMentions: Math.round((safeMinMentions + safeMaxMentions) / 2),
+    status,
+    placements: {
+      inTitle: !kwLower || params.title.toLowerCase().includes(kwLower),
+      inMeta: !kwLower || params.metaDescription.toLowerCase().includes(kwLower),
+      inFirst120Words: !kwLower || first120Words.includes(kwLower),
+      inHeadings,
+      inSlug: !kwSlug || slugLower.includes(kwSlug),
+    },
+    secondaryKeywordsFound,
+    secondaryKeywordsMissing,
+  };
 }
 
 export function slugify(input: string): string {
@@ -29,8 +150,12 @@ export function slugify(input: string): string {
 
 export function scoreArticle(params: {
   title: string;
+  slug?: string;
   metaDescription: string;
   targetKeyword: string;
+  secondaryKeywords?: string[];
+  recommendedMinMentions?: number;
+  recommendedMaxMentions?: number;
   tldr: string;
   markdown: string;
   faqCount: number;
@@ -45,7 +170,6 @@ export function scoreArticle(params: {
 
   const kwLower = params.targetKeyword.toLowerCase().trim();
   const titleLower = params.title.toLowerCase();
-  const bodyLower = params.markdown.toLowerCase();
 
   const h2Count = (params.markdown.match(/^##\s+/gm) || []).length;
   const h3Count = (params.markdown.match(/^###\s+/gm) || []).length;
@@ -64,9 +188,16 @@ export function scoreArticle(params: {
     ? linkMatches.filter((m) => m[2].includes(siteHost)).length
     : linkMatches.length;
 
-  const kwOccurrences = kwLower
-    ? bodyLower.split(kwLower).length - 1
-    : 0;
+  const keywordUsage = analyzeKeywordUsage({
+    title: params.title,
+    slug: params.slug,
+    metaDescription: params.metaDescription,
+    targetKeyword: params.targetKeyword,
+    secondaryKeywords: params.secondaryKeywords,
+    markdown: params.markdown,
+    recommendedMinMentions: params.recommendedMinMentions,
+    recommendedMaxMentions: params.recommendedMaxMentions,
+  });
 
   const human = analyzeHumanization(params.markdown);
 
@@ -112,9 +243,30 @@ export function scoreArticle(params: {
     },
     {
       category: "seo",
-      label: "Natural Keyword Density (2+ mentions)",
-      passed: !kwLower || kwOccurrences >= 2,
-      detail: `${kwOccurrences} mentions`,
+      label: `Keyword Density & Anti-Stuffing (${keywordUsage.safeMinMentions}-${keywordUsage.safeMaxMentions}×)`,
+      passed: !kwLower || keywordUsage.status === "optimal",
+      detail: !kwLower
+        ? "No keyword set"
+        : keywordUsage.status === "stuffed"
+          ? `${keywordUsage.exactCount}× (${keywordUsage.densityPercent}% — STUFFED! max ${keywordUsage.safeMaxMentions}×)`
+          : keywordUsage.status === "under"
+            ? `${keywordUsage.exactCount}× (${keywordUsage.densityPercent}% — needs ${keywordUsage.safeMinMentions}+)`
+            : `${keywordUsage.exactCount}× (${keywordUsage.densityPercent}% — optimal)`,
+    },
+    {
+      category: "seo",
+      label: "Keyword Placement (Intro & Headings)",
+      passed:
+        !kwLower ||
+        (keywordUsage.placements.inFirst120Words &&
+          keywordUsage.placements.inHeadings),
+      detail:
+        !kwLower
+          ? "No keyword set"
+          : [
+              keywordUsage.placements.inFirst120Words ? "Intro ✓" : "Missing in intro",
+              keywordUsage.placements.inHeadings ? "Headings ✓" : "Missing in H2/H3",
+            ].join(" · "),
     },
     ...(params.coverImageAlt !== undefined
       ? [
@@ -206,6 +358,7 @@ export function scoreArticle(params: {
     aiDetectionScore: human.aiDetectionScore,
     wordCount,
     internalLinksCount,
+    keywordUsage,
     checks,
   };
 }

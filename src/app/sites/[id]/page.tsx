@@ -24,6 +24,7 @@ interface SiteDetail {
   targetAudience: string;
   brandVoice: string;
   customInstructions: string;
+  competitorDomains: string[];
   language: string;
   autopilotEnabled: boolean;
   autoPublish: boolean;
@@ -292,6 +293,25 @@ export default function SiteDetailPage() {
                 setSite({ ...site, customInstructions: e.target.value })
               }
               placeholder="e.g., Always include a soft CTA to our free SEO audit at the end, cite real B2B SaaS metrics, avoid mentioning competitors by name..."
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+              Tracked Competitor Domains (comma-separated, used for keyword planning &amp; SERP comparison)
+            </label>
+            <input
+              value={(site.competitorDomains || []).join(", ")}
+              onChange={(e) =>
+                setSite({
+                  ...site,
+                  competitorDomains: e.target.value
+                    .split(",")
+                    .map((d) => d.trim())
+                    .filter(Boolean),
+                })
+              }
+              placeholder="e.g., ahrefs.com, semrush.com, backlinko.com"
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500"
             />
           </div>

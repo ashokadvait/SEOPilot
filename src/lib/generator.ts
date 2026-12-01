@@ -11,10 +11,21 @@ import {
   humanizeTldr,
   reduceExcessEmDashes,
 } from "./humanizer";
+import {
+  calculateSafeKeywordRange,
+  type CompetitorBenchmark,
+  type ExistingTopicEntry,
+  fetchSearchSuggestions,
+  findDuplicateMatch,
+  getSiteExistingTopics,
+} from "./keyword-research";
 import { generateCoverSvg, scoreArticle, slugify } from "./seo-scorer";
 
 interface GeneratedKeywordItem {
+  title: string;
   keyword: string;
+  secondaryKeywords?: string[];
+  rationale?: string;
   cluster: string;
   intent: "informational" | "commercial" | "comparison" | "how-to";
   difficulty: "low" | "medium" | "high";
@@ -149,6 +160,9 @@ async function ensureAuditPasses(params: {
   title: string;
   metaDescription: string;
   targetKeyword: string;
+  secondaryKeywords?: string[];
+  recommendedMinMentions?: number;
+  recommendedMaxMentions?: number;
   tldr: string;
   markdown: string;
   faqCount: number;
@@ -176,6 +190,9 @@ async function ensureAuditPasses(params: {
       title,
       metaDescription,
       targetKeyword: params.targetKeyword,
+      secondaryKeywords: params.secondaryKeywords,
+      recommendedMinMentions: params.recommendedMinMentions,
+      recommendedMaxMentions: params.recommendedMaxMentions,
       tldr,
       markdown,
       faqCount: params.faqCount,
@@ -275,9 +292,24 @@ Return ONLY JSON: { "title": "...", "metaDescription": "...", "tldr": "..." }`,
           fixInstructions.push(
             `Naturally weave at least 2–3 Markdown links [Anchor Text](URL) pointing to ${params.siteUrl} using ONLY these URLs:\n${params.internalLinkCandidates.slice(0, 8).join("\n")}`
           );
-        } else if (f.label.includes("Natural Keyword Density")) {
+        } else if (f.label.includes("Keyword Density")) {
+          const ku = currentScore.keywordUsage;
+          if (ku.status === "stuffed") {
+            fixInstructions.push(
+              `REDUCE keyword stuffing: "${params.targetKeyword}" appears ${ku.exactCount} times (${ku.densityPercent}% density), which exceeds the safe maximum of ${ku.safeMaxMentions} mentions. Rewrite excess occurrences using natural pronouns or semantic variations${
+                params.secondaryKeywords?.length
+                  ? ` (${params.secondaryKeywords.slice(0, 4).join(", ")})`
+                  : ""
+              } so the exact phrase appears ${ku.safeMinMentions}–${ku.safeMaxMentions} times total.`
+            );
+          } else {
+            fixInstructions.push(
+              `Include the EXACT verbatim phrase "${params.targetKeyword}" (word-for-word, same spelling and hyphenation) naturally ${ku.safeMinMentions}–${ku.safeMaxMentions} times total in the body (currently ${ku.exactCount}). Do NOT exceed ${ku.safeMaxMentions} mentions.`
+            );
+          }
+        } else if (f.label.includes("Keyword Placement")) {
           fixInstructions.push(
-            `Include the EXACT verbatim phrase "${params.targetKeyword}" (word-for-word, same spelling and hyphenation, do NOT paraphrase) naturally at least 2–3 times in the article body (e.g., once in the intro and once in a middle section).`
+            `Ensure the exact target keyword "${params.targetKeyword}" appears naturally in the opening intro paragraph (first 120 words) AND in at least one ## H2 or ### H3 heading.`
           );
         } else if (f.label.includes("Comparison / Data Table")) {
           fixInstructions.push(
@@ -348,6 +380,9 @@ ${markdown}`,
             title,
             metaDescription,
             targetKeyword: params.targetKeyword,
+            secondaryKeywords: params.secondaryKeywords,
+            recommendedMinMentions: params.recommendedMinMentions,
+            recommendedMaxMentions: params.recommendedMaxMentions,
             tldr,
             markdown: candidate,
             faqCount: params.faqCount,
@@ -378,6 +413,9 @@ ${markdown}`,
     title,
     metaDescription,
     targetKeyword: params.targetKeyword,
+    secondaryKeywords: params.secondaryKeywords,
+    recommendedMinMentions: params.recommendedMinMentions,
+    recommendedMaxMentions: params.recommendedMaxMentions,
     tldr,
     markdown,
     faqCount: params.faqCount,
@@ -387,7 +425,11 @@ ${markdown}`,
   return { title, metaDescription, tldr, markdown, score: finalScore };
 }
 
-export async function generateKeywordPlan(siteId: string, count = 30) {
+export async function generateKeywordPlan(
+  siteId: string,
+  count = 30,
+  focusTopic?: string
+) {
   await ensureDb();
   const site = await db.query.sites.findFirst({
     where: eq(sites.id, siteId),
@@ -397,19 +439,43 @@ export async function generateKeywordPlan(siteId: string, count = 30) {
   const existingKeywords = await db.query.keywords.findMany({
     where: eq(keywords.siteId, siteId),
   });
-  const existingSet = new Set(
-    existingKeywords.map((k) => k.keyword.toLowerCase().trim())
-  );
+  const existingTopics: ExistingTopicEntry[] = await getSiteExistingTopics(siteId);
 
   const pages = await db.query.sitePages.findMany({
     where: eq(sitePages.siteId, siteId),
     limit: 20,
   });
 
+  // Gather real search autocomplete demand from Google Suggest for the site's niche
+  const primarySeed = (focusTopic?.trim() || site.niche || site.name)
+    .split(/[,/|]/)[0]
+    ?.trim();
+  const seedQueries = primarySeed
+    ? [
+        primarySeed,
+        `how to ${primarySeed}`,
+        `best ${primarySeed}`,
+        `${primarySeed} vs`,
+        `${primarySeed} for`,
+      ]
+    : [];
+  const searchSuggestions = await fetchSearchSuggestions(seedQueries, 35);
+
+  let competitorDomains: string[] = [];
+  try {
+    const parsed = JSON.parse(site.competitorDomains || "[]");
+    if (Array.isArray(parsed)) competitorDomains = parsed;
+  } catch {
+    competitorDomains = [];
+  }
+
+  // Request a small buffer so even after strict deduplication we still hit the target count
+  const requestedCount = Math.min(36, count + 6);
+
   const raw = await generateText({
     system:
-      "You are an elite SEO & GEO (Generative Engine Optimization) strategist. Return ONLY strict JSON.",
-    prompt: `Generate ${count} high-intent, long-tail SEO & AI-search keywords for a 30-day automated blog content calendar.
+      "You are an elite SEO & GEO (Generative Engine Optimization) keyword strategist. You select high-opportunity, non-overlapping long-tail keywords paired with click-worthy SEO blog titles. Return ONLY strict JSON.",
+    prompt: `Generate ${requestedCount} UNIQUE, high-intent, long-tail blog topics (each with an SEO Blog Title + Target Keyword + Secondary LSI Keywords + Selection Rationale) for a content calendar.
 
 Site Name: ${site.name}
 URL: ${site.url}
@@ -417,16 +483,35 @@ Niche: ${site.niche}
 Description: ${site.description}
 Target Audience: ${site.targetAudience}
 Language: ${site.language}
-Existing Pages: ${pages.map((p) => p.title).slice(0, 15).join(", ") || "None crawled yet"}
-Already Planned Keywords (DO NOT REPEAT): ${Array.from(existingSet).slice(0, 40).join(", ") || "None"}
+${focusTopic?.trim() ? `Focus Topic / Campaign Seed: ${focusTopic.trim()}\n` : ""}${competitorDomains.length > 0 ? `Tracked Competitors: ${competitorDomains.join(", ")}\n` : ""}Existing Site Pages (DO NOT CANNIBALIZE): ${pages.map((p) => p.title).slice(0, 15).join(", ") || "None crawled yet"}
+Already Planned Keywords & Articles (DO NOT REPEAT OR CREATE NEAR-DUPLICATES): ${
+      existingTopics
+        .filter((t) => t.source !== "site_page")
+        .map((t) => t.text)
+        .slice(0, 50)
+        .join(" | ") || "None"
+    }
+${
+  searchSuggestions.length > 0
+    ? `\nReal User Search Autocomplete Signals (use as inspiration for high-demand long-tail angles):\n- ${searchSuggestions.slice(0, 25).join("\n- ")}\n`
+    : ""
+}
+STRICT KEYWORD SELECTION & ANTI-DUPLICATE RULES:
+1. Every item MUST target a distinct search intent and topic — NO near-duplicates, NO plural/singular rewrites, NO overlapping titles targeting the same SERP.
+2. Each "keyword" should be a realistic 3–6 word long-tail search query with clear buyer or problem-solving intent.
+3. Each "title" MUST be 45–64 characters long, compelling for human CTR, and MUST contain the exact "keyword" substring naturally.
+4. Include 3–5 "secondaryKeywords" (LSI / semantic terms) per article so the writer ranks broadly WITHOUT keyword stuffing.
+5. Include a short 1-sentence "rationale" explaining why this keyword is selected (e.g., low competition gap, high commercial intent, strong AI Overview citation potential).
+6. Mix intents: how-to guides, comparisons ("X vs Y"), commercial buyer guides ("best X for Y"), and deep informational topics.
 
-Mix intents: how-to guides, comparisons ("X vs Y"), commercial buyer guides ("best X for Y"), and deep informational topics that both Google AND ChatGPT/Perplexity love to cite.
-
-Return a JSON object with a single key "keywords" containing an array of ${count} objects:
+Return a JSON object with a single key "keywords" containing an array of ${requestedCount} objects:
 {
   "keywords": [
     {
+      "title": "Compelling 45-64 char SEO title containing the exact keyword",
       "keyword": "exact target long-tail keyword",
+      "secondaryKeywords": ["semantic term 1", "semantic term 2", "semantic term 3"],
+      "rationale": "Why this keyword is a strong opportunity",
       "cluster": "Topic Cluster Name",
       "intent": "informational" | "commercial" | "comparison" | "how-to",
       "difficulty": "low" | "medium" | "high",
@@ -436,7 +521,7 @@ Return a JSON object with a single key "keywords" containing an array of ${count
 }`,
     jsonMode: true,
     temperature: 0.7,
-    maxTokens: 3500,
+    maxTokens: 5500,
   });
 
   const parsed = extractJson<{ keywords?: GeneratedKeywordItem[] } | GeneratedKeywordItem[]>(raw);
@@ -445,6 +530,8 @@ Return a JSON object with a single key "keywords" containing an array of ${count
   const now = new Date();
   const nowIso = now.toISOString();
   const inserted = [];
+  const skippedDuplicates: Array<{ keyword: string; reason: string }> = [];
+  const workingTopics: ExistingTopicEntry[] = [...existingTopics];
   let dayOffset = 0;
 
   // Start scheduling after the latest existing queued date if any
@@ -458,22 +545,60 @@ Return a JSON object with a single key "keywords" containing an array of ${count
       : now;
   if (queuedDates.length > 0) dayOffset = 1;
 
-  for (const item of items) {
-    const kw = (item.keyword || "").trim();
-    if (!kw || existingSet.has(kw.toLowerCase())) continue;
-    existingSet.add(kw.toLowerCase());
+  const validIntents = ["informational", "commercial", "comparison", "how-to"];
+  const validDiff = ["low", "medium", "high"];
 
-    const validIntents = ["informational", "commercial", "comparison", "how-to"];
-    const validDiff = ["low", "medium", "high"];
+  for (const item of items) {
+    if (inserted.length >= count) break;
+    const kw = (item.keyword || "").trim();
+    if (!kw) continue;
+
+    // Strict semantic & token-overlap deduplication against existing site topics AND this batch
+    const dupCheck = findDuplicateMatch(kw, workingTopics);
+    if (dupCheck.isDuplicate) {
+      skippedDuplicates.push({ keyword: kw, reason: dupCheck.reason });
+      continue;
+    }
+
+    const plannedTitle = (item.title || "").trim() || kw;
+    const titleDupCheck = findDuplicateMatch(plannedTitle, workingTopics, 0.78);
+    if (titleDupCheck.isDuplicate) {
+      skippedDuplicates.push({
+        keyword: kw,
+        reason: `Title overlap: ${titleDupCheck.reason}`,
+      });
+      continue;
+    }
+
+    workingTopics.push({ text: kw, source: "calendar_keyword" });
+    workingTopics.push({ text: plannedTitle, source: "calendar_title" });
+
+    const secondaryList = Array.isArray(item.secondaryKeywords)
+      ? item.secondaryKeywords
+          .filter((s): s is string => typeof s === "string" && s.trim().length > 1)
+          .map((s) => s.trim())
+          .slice(0, 6)
+      : [];
+
+    const budget = calculateSafeKeywordRange({
+      keyword: kw,
+      targetWordCount: 1650,
+    });
 
     const record = {
       id: crypto.randomUUID(),
       siteId,
+      title: plannedTitle,
       keyword: kw,
+      secondaryKeywords: JSON.stringify(secondaryList),
+      rationale: (item.rationale || "").trim(),
       cluster: (item.cluster || "Core SEO").trim(),
       intent: validIntents.includes(item.intent) ? item.intent : "informational",
       difficulty: validDiff.includes(item.difficulty) ? item.difficulty : "low",
       priority: Math.min(100, Math.max(1, Number(item.priority) || 75)),
+      recommendedMinMentions: budget.minMentions,
+      recommendedMaxMentions: budget.maxMentions,
+      competitorData: "{}",
       scheduledDate: addDays(startBase, dayOffset),
       status: "queued",
       articleId: null,
@@ -485,7 +610,7 @@ Return a JSON object with a single key "keywords" containing an array of ${count
     dayOffset++;
   }
 
-  return inserted;
+  return { inserted, skippedDuplicates };
 }
 
 export async function generateArticle(params: {
@@ -501,7 +626,13 @@ export async function generateArticle(params: {
   if (!site) throw new Error("Site not found.");
 
   let targetKeyword = params.customKeyword?.trim() || "";
+  let plannedTitle = "";
   let intent = "informational";
+  let secondaryKeywords: string[] = [];
+  let recommendedMinMentions: number | undefined;
+  let recommendedMaxMentions: number | undefined;
+  let competitorBenchmark: CompetitorBenchmark | null = null;
+  let rawCompetitorData = "{}";
 
   if (params.keywordId) {
     const kwRow = await db.query.keywords.findFirst({
@@ -509,7 +640,25 @@ export async function generateArticle(params: {
     });
     if (!kwRow) throw new Error("Keyword not found.");
     targetKeyword = kwRow.keyword;
+    plannedTitle = kwRow.title?.trim() || "";
     intent = kwRow.intent;
+    recommendedMinMentions = kwRow.recommendedMinMentions || undefined;
+    recommendedMaxMentions = kwRow.recommendedMaxMentions || undefined;
+    try {
+      const parsedSec = JSON.parse(kwRow.secondaryKeywords || "[]");
+      if (Array.isArray(parsedSec)) secondaryKeywords = parsedSec;
+    } catch {
+      secondaryKeywords = [];
+    }
+    try {
+      const parsedComp = JSON.parse(kwRow.competitorData || "{}");
+      if (parsedComp && parsedComp.summary) {
+        competitorBenchmark = parsedComp as CompetitorBenchmark;
+        rawCompetitorData = kwRow.competitorData;
+      }
+    } catch {
+      competitorBenchmark = null;
+    }
     await db
       .update(keywords)
       .set({ status: "generating" })
@@ -520,6 +669,27 @@ export async function generateArticle(params: {
     throw new Error("A target keyword is required.");
   }
 
+  const keywordBudget = calculateSafeKeywordRange({
+    keyword: targetKeyword,
+    targetWordCount: competitorBenchmark?.summary?.recommendedWordCount || 1650,
+    competitorAvgDensity: competitorBenchmark?.summary?.avgKeywordDensity,
+    competitorAvgMentions: competitorBenchmark?.summary?.avgKeywordCount,
+  });
+  const minMentions = recommendedMinMentions || keywordBudget.minMentions;
+  const maxMentions = recommendedMaxMentions || keywordBudget.maxMentions;
+  const targetWordsLow = Math.max(
+    1400,
+    competitorBenchmark?.summary?.recommendedWordCount
+      ? competitorBenchmark.summary.recommendedWordCount - 150
+      : 1450
+  );
+  const targetWordsHigh = Math.max(
+    targetWordsLow + 450,
+    competitorBenchmark?.summary?.recommendedWordCount
+      ? competitorBenchmark.summary.recommendedWordCount + 250
+      : 2000
+  );
+
   try {
     // Gather internal link candidates from crawled pages + previously generated articles
     const internalLinkCandidates = await getInternalLinkCandidates(
@@ -527,6 +697,21 @@ export async function generateArticle(params: {
       site.url,
       site.name
     );
+
+    const competitorBrief = competitorBenchmark?.summary
+      ? `\nCompetitor SERP Benchmark (OUTRANK THESE PAGES):
+- Competitor avg length: ${competitorBenchmark.summary.avgWordCount} words -> Target ${targetWordsLow}–${targetWordsHigh} words.
+- Competitor avg keyword density: ${competitorBenchmark.summary.avgKeywordDensity}% (${competitorBenchmark.summary.avgKeywordCount} mentions).
+${
+  competitorBenchmark.summary.commonTopics.length > 0
+    ? `- Must-cover competitor H2 themes: ${competitorBenchmark.summary.commonTopics.slice(0, 6).join(" | ")}\n`
+    : ""
+}${
+  competitorBenchmark.summary.contentGaps.length > 0
+    ? `- Content gaps to beat competitors:\n  * ${competitorBenchmark.summary.contentGaps.join("\n  * ")}`
+    : ""
+}\n`
+      : "";
 
     const combinedRequirements = [
       site.customInstructions?.trim()
@@ -547,27 +732,31 @@ Return ONLY valid JSON matching the exact schema requested.`,
       prompt: `Write a comprehensive, publication-ready SEO + GEO article for "${site.name}" (${site.url}).
 
 Target Keyword: "${targetKeyword}"
-Search Intent: ${intent}
+${plannedTitle ? `Planned SEO Title (use this exact title or refine minimally while keeping 45–64 chars and exact keyword): "${plannedTitle}"\n` : ""}${secondaryKeywords.length > 0 ? `Secondary / LSI Keywords (weave naturally throughout to avoid stuffing): ${secondaryKeywords.join(", ")}\n` : ""}Search Intent: ${intent}
 Site Niche: ${site.niche}
 Site Description: ${site.description}
 Target Audience: ${site.targetAudience}
 Brand Voice: ${site.brandVoice}
 Language: ${site.language}
-${combinedRequirements ? `\nCustom Requirements (MUST FOLLOW):\n${combinedRequirements}\n` : ""}
+${competitorBrief}${combinedRequirements ? `\nCustom Requirements (MUST FOLLOW):\n${combinedRequirements}\n` : ""}
 Internal Links Available (naturally weave 2 to 4 relevant Markdown links [Anchor Text](URL) into the article body where helpful — NEVER invent fake URLs):
 ${internalLinkCandidates.length > 0 ? internalLinkCandidates.join("\n") : `- ${site.name} Homepage: ${site.url}`}
 
 Requirements:
-1. Title: 45-64 characters, includes the target keyword naturally, compelling CTR.
+1. Title: 45-64 characters, includes the target keyword "${targetKeyword}" naturally, compelling CTR.
 2. Meta Description: 130-155 characters, includes target keyword and clear value proposition.
 3. TL;DR: A crisp 2-3 sentence direct answer summary optimized for AI Overviews & Perplexity citations.
-4. Markdown body: 1,400–2,000 words. Do NOT include the H1 title at the top (start with an engaging intro paragraph, then ## H2 and ### H3 sections). Include:
+4. KEYWORD DENSITY & ANTI-STUFFING BUDGET (STRICT):
+   - Use the exact phrase "${targetKeyword}" between ${minMentions} and ${maxMentions} times total in the body (ideal ~${keywordBudget.idealMentions}×, 0.5%–1.8% density).
+   - NEVER exceed ${maxMentions} exact mentions — use natural pronouns and secondary/LSI terms instead of repeating the keyword robotically.
+   - Include "${targetKeyword}" once naturally in the opening intro (first 120 words) and in at least one ## H2 or ### H3 heading.
+5. Markdown body: ${targetWordsLow}–${targetWordsHigh} words. Do NOT include the H1 title at the top (start with an engaging intro paragraph, then ## H2 and ### H3 sections). Include:
    - Concrete examples, actionable steps, real-world tradeoffs, and practical frameworks
    - At least ONE clean Markdown comparison/reference table
    - Scannable bullet points and natural prose (avoid repeating "- **Label:** ..." on every bullet)
    - 2-4 natural internal links from the list above
    - Strictly follow all Human-First Editorial Style Rules (varied sentence lengths, natural contractions, zero AI clichés or robotic transitions)
-5. FAQs: 5 high-intent "People Also Ask" questions with clear, direct 2-3 sentence human-sounding answers.
+6. FAQs: 5 high-intent "People Also Ask" questions with clear, direct 2-3 sentence human-sounding answers.
 
 Return ONLY valid JSON with this exact shape:
 {
@@ -628,6 +817,9 @@ Return ONLY valid JSON with this exact shape:
       title,
       metaDescription,
       targetKeyword,
+      secondaryKeywords,
+      recommendedMinMentions: minMentions,
+      recommendedMaxMentions: maxMentions,
       tldr,
       markdown: fullMarkdown,
       faqCount: faqs.length,
@@ -700,6 +892,8 @@ Return ONLY valid JSON with this exact shape:
       slug,
       metaDescription: finalMetaDescription,
       targetKeyword,
+      secondaryKeywords: JSON.stringify(secondaryKeywords),
+      competitorData: rawCompetitorData,
       tldr: finalTldr,
       markdown: fullMarkdown,
       html,

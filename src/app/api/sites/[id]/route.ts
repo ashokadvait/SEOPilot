@@ -32,6 +32,7 @@ export async function GET(
     site: {
       ...site,
       cmsConfig: JSON.parse(site.cmsConfig || "{}"),
+      competitorDomains: JSON.parse(site.competitorDomains || "[]"),
     },
     pages,
     keywords: siteKeywords,
@@ -67,6 +68,13 @@ export async function PATCH(
     updateData.brandVoice = body.brandVoice.trim();
   if (typeof body.customInstructions === "string")
     updateData.customInstructions = body.customInstructions.trim();
+  if (Array.isArray(body.competitorDomains)) {
+    updateData.competitorDomains = JSON.stringify(
+      body.competitorDomains
+        .filter((d: unknown): d is string => typeof d === "string" && d.trim().length > 0)
+        .map((d: string) => d.trim())
+    );
+  }
   if (typeof body.language === "string")
     updateData.language = body.language.trim();
   if (typeof body.autopilotEnabled === "boolean")
@@ -83,7 +91,11 @@ export async function PATCH(
 
   return NextResponse.json({
     site: updated
-      ? { ...updated, cmsConfig: JSON.parse(updated.cmsConfig || "{}") }
+      ? {
+          ...updated,
+          cmsConfig: JSON.parse(updated.cmsConfig || "{}"),
+          competitorDomains: JSON.parse(updated.competitorDomains || "[]"),
+        }
       : null,
   });
 }

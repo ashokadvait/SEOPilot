@@ -22,6 +22,7 @@ export const sites = sqliteTable("sites", {
     .notNull()
     .default("Authoritative, clear, practical, and helpful"),
   customInstructions: text("custom_instructions").notNull().default(""),
+  competitorDomains: text("competitor_domains").notNull().default("[]"), // JSON array of competitor domains/URLs
   language: text("language").notNull().default("English"),
   autopilotEnabled: integer("autopilot_enabled", { mode: "boolean" })
     .notNull()
@@ -52,11 +53,17 @@ export const keywords = sqliteTable("keywords", {
   siteId: text("site_id")
     .notNull()
     .references(() => sites.id, { onDelete: "cascade" }),
+  title: text("title").notNull().default(""),
   keyword: text("keyword").notNull(),
+  secondaryKeywords: text("secondary_keywords").notNull().default("[]"), // JSON array
+  rationale: text("rationale").notNull().default(""),
   cluster: text("cluster").notNull().default("General"),
   intent: text("intent").notNull().default("informational"), // informational | commercial | comparison | how-to
   difficulty: text("difficulty").notNull().default("low"), // low | medium | high
   priority: integer("priority").notNull().default(70),
+  recommendedMinMentions: integer("recommended_min_mentions").notNull().default(4),
+  recommendedMaxMentions: integer("recommended_max_mentions").notNull().default(9),
+  competitorData: text("competitor_data").notNull().default("{}"), // JSON competitor benchmark
   scheduledDate: text("scheduled_date").notNull(), // YYYY-MM-DD
   status: text("status").notNull().default("queued"), // queued | generating | generated | published | failed
   articleId: text("article_id"),
@@ -73,6 +80,8 @@ export const articles = sqliteTable("articles", {
   slug: text("slug").notNull(),
   metaDescription: text("meta_description").notNull().default(""),
   targetKeyword: text("target_keyword").notNull().default(""),
+  secondaryKeywords: text("secondary_keywords").notNull().default("[]"), // JSON array
+  competitorData: text("competitor_data").notNull().default("{}"), // JSON competitor comparison
   tldr: text("tldr").notNull().default(""),
   markdown: text("markdown").notNull(),
   html: text("html").notNull().default(""),

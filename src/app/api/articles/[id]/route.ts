@@ -3,7 +3,18 @@ import { eq } from "drizzle-orm";
 import { marked } from "marked";
 import { db, ensureDb } from "@/db";
 import { articles, sites } from "@/db/schema";
-import { scoreArticle, slugify } from "@/lib/seo-scorer";
+import { analyzeKeywordUsage, scoreArticle, slugify } from "@/lib/seo-scorer";
+
+function parseStringArray(raw: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 export async function GET(
   _request: Request,
@@ -21,8 +32,30 @@ export async function GET(
     where: eq(sites.id, article.siteId),
   });
 
+  let compMin: number | undefined;
+  let compMax: number | undefined;
+  try {
+    const comp = JSON.parse(article.competitorData || "{}");
+    compMin = comp?.summary?.recommendedMinMentions;
+    compMax = comp?.summary?.recommendedMaxMentions;
+  } catch {
+    // ignore
+  }
+
+  const keywordUsage = analyzeKeywordUsage({
+    title: article.title,
+    slug: article.slug,
+    metaDescription: article.metaDescription,
+    targetKeyword: article.targetKeyword,
+    secondaryKeywords: parseStringArray(article.secondaryKeywords),
+    markdown: article.markdown,
+    recommendedMinMentions: compMin,
+    recommendedMaxMentions: compMax,
+  });
+
   return NextResponse.json({
     article,
+    keywordUsage,
     site: site
       ? { ...site, cmsConfig: JSON.parse(site.cmsConfig || "{}") }
       : null,
@@ -114,10 +147,25 @@ export async function PATCH(
 
   const html = await marked.parse(markdown);
   const faqs = JSON.parse(existing.faqJson || "[]");
+  const secondaryKeywords = parseStringArray(existing.secondaryKeywords);
+  let compMin: number | undefined;
+  let compMax: number | undefined;
+  try {
+    const comp = JSON.parse(existing.competitorData || "{}");
+    compMin = comp?.summary?.recommendedMinMentions;
+    compMax = comp?.summary?.recommendedMaxMentions;
+  } catch {
+    // ignore
+  }
+
   const score = scoreArticle({
     title,
+    slug,
     metaDescription,
     targetKeyword: existing.targetKeyword,
+    secondaryKeywords,
+    recommendedMinMentions: compMin,
+    recommendedMaxMentions: compMax,
     tldr,
     markdown,
     faqCount: Array.isArray(faqs) ? faqs.length : 0,
@@ -154,7 +202,10 @@ export async function PATCH(
     where: eq(articles.id, id),
   });
 
-  return NextResponse.json({ article: updated });
+  return NextResponse.json({
+    article: updated,
+    keywordUsage: score.keywordUsage,
+  });
 }
 
 export async function DELETE(

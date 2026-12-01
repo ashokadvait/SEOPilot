@@ -4,6 +4,10 @@ import { asc, eq } from "drizzle-orm";
 import { db, ensureDb } from "@/db";
 import { keywords } from "@/db/schema";
 import { generateKeywordPlan } from "@/lib/generator";
+import {
+  calculateSafeKeywordRange,
+  checkSiteKeywordDuplicate,
+} from "@/lib/keyword-research";
 
 export async function GET(request: Request) {
   await ensureDb();
@@ -29,11 +33,32 @@ export async function POST(request: Request) {
 
     if (body.action === "generate") {
       const count = Math.min(30, Math.max(5, Number(body.count) || 30));
-      const inserted = await generateKeywordPlan(body.siteId, count);
+      const focusTopic =
+        typeof body.focusTopic === "string" ? body.focusTopic.trim() : undefined;
+      const result = await generateKeywordPlan(body.siteId, count, focusTopic);
       return NextResponse.json(
-        { keywords: inserted, count: inserted.length },
+        {
+          keywords: result.inserted,
+          count: result.inserted.length,
+          skippedDuplicates: result.skippedDuplicates,
+        },
         { status: 201 }
       );
+    }
+
+    if (body.action === "check-duplicate") {
+      if (!body.siteId || !body.keyword?.trim()) {
+        return NextResponse.json(
+          { error: "siteId and keyword are required" },
+          { status: 400 }
+        );
+      }
+      const kw = body.keyword.trim();
+      const [duplicate, budget] = await Promise.all([
+        checkSiteKeywordDuplicate(body.siteId, kw),
+        Promise.resolve(calculateSafeKeywordRange({ keyword: kw })),
+      ]);
+      return NextResponse.json({ duplicate, budget });
     }
 
     if (!body.siteId || !body.keyword?.trim()) {
@@ -43,14 +68,43 @@ export async function POST(request: Request) {
       );
     }
 
+    const kw = body.keyword.trim();
+    const force = Boolean(body.force);
+
+    if (!force) {
+      const dupCheck = await checkSiteKeywordDuplicate(body.siteId, kw);
+      if (dupCheck.isDuplicate) {
+        return NextResponse.json(
+          {
+            error: dupCheck.reason,
+            duplicate: dupCheck,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    const budget = calculateSafeKeywordRange({ keyword: kw });
+    const secondaryKeywords = Array.isArray(body.secondaryKeywords)
+      ? body.secondaryKeywords
+          .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+          .map((s: string) => s.trim())
+      : [];
+
     const record = {
       id: crypto.randomUUID(),
       siteId: body.siteId,
-      keyword: body.keyword.trim(),
+      title: (typeof body.title === "string" ? body.title.trim() : "") || kw,
+      keyword: kw,
+      secondaryKeywords: JSON.stringify(secondaryKeywords),
+      rationale: typeof body.rationale === "string" ? body.rationale.trim() : "",
       cluster: (body.cluster || "Custom").trim(),
       intent: body.intent || "informational",
       difficulty: body.difficulty || "low",
       priority: Number(body.priority) || 80,
+      recommendedMinMentions: budget.minMentions,
+      recommendedMaxMentions: budget.maxMentions,
+      competitorData: "{}",
       scheduledDate:
         body.scheduledDate || new Date().toISOString().slice(0, 10),
       status: "queued",
@@ -67,4 +121,3 @@ export async function POST(request: Request) {
     );
   }
 }
-

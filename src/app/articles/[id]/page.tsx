@@ -21,7 +21,60 @@ import {
   Upload,
   Image as ImageIcon,
   X,
+  Radar,
 } from "lucide-react";
+
+interface CompetitorPageMetrics {
+  url: string;
+  domain: string;
+  title: string;
+  wordCount: number;
+  keywordCount: number;
+  keywordDensity: number;
+  h2Count: number;
+  h3Count: number;
+  h2Headings: string[];
+  hasTable: boolean;
+  hasLists: boolean;
+  hasFaq: boolean;
+}
+
+interface CompetitorBenchmark {
+  keyword: string;
+  source: "live_serp" | "custom_urls" | "ai_benchmark";
+  fetchedAt: string;
+  competitors: CompetitorPageMetrics[];
+  summary: {
+    avgWordCount: number;
+    maxWordCount: number;
+    avgKeywordCount: number;
+    avgKeywordDensity: number;
+    avgHeadings: number;
+    recommendedWordCount: number;
+    recommendedMinMentions: number;
+    recommendedMaxMentions: number;
+    commonTopics: string[];
+    contentGaps: string[];
+  };
+}
+
+interface KeywordUsageAnalysis {
+  exactCount: number;
+  densityPercent: number;
+  safeMinMentions: number;
+  safeMaxMentions: number;
+  idealMentions: number;
+  status: "under" | "optimal" | "stuffed";
+  placements: {
+    inTitle: boolean;
+    inMeta: boolean;
+    inFirst120Words: boolean;
+    inHeadings: boolean;
+    inSlug: boolean;
+  };
+  secondaryKeywordsFound: string[];
+  secondaryKeywordsMissing: string[];
+}
 
 interface ArticleDetail {
   id: string;
@@ -30,6 +83,8 @@ interface ArticleDetail {
   slug: string;
   metaDescription: string;
   targetKeyword: string;
+  secondaryKeywords?: string;
+  competitorData?: string;
   tldr: string;
   markdown: string;
   html: string;
@@ -70,9 +125,14 @@ export default function ArticleStudioPage() {
   const router = useRouter();
   const [article, setArticle] = useState<ArticleDetail | null>(null);
   const [site, setSite] = useState<SiteMeta | null>(null);
-  const [tab, setTab] = useState<"preview" | "edit" | "schema" | "audit">(
-    "preview"
+  const [keywordUsage, setKeywordUsage] = useState<KeywordUsageAnalysis | null>(
+    null
   );
+  const [analyzingCompetitors, setAnalyzingCompetitors] = useState(false);
+  const [customCompetitorUrls, setCustomCompetitorUrls] = useState("");
+  const [tab, setTab] = useState<
+    "preview" | "edit" | "audit" | "competitors" | "schema"
+  >("preview");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingImageSeo, setSavingImageSeo] = useState(false);
@@ -103,6 +163,7 @@ export default function ArticleStudioPage() {
       const json = await res.json();
       setArticle(json.article);
       setSite(json.site);
+      if (json.keywordUsage) setKeywordUsage(json.keywordUsage);
     } finally {
       setLoading(false);
     }
@@ -131,10 +192,46 @@ export default function ArticleStudioPage() {
       const json = await res.json();
       if (res.ok) {
         setArticle(json.article);
+        if (json.keywordUsage) setKeywordUsage(json.keywordUsage);
         setBanner({ type: "ok", text: "Saved & re-scored!" });
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAnalyzeCompetitors = async () => {
+    if (!article) return;
+    setAnalyzingCompetitors(true);
+    setBanner(null);
+    try {
+      const urls = customCompetitorUrls
+        .split(/[\n,]/)
+        .map((u) => u.trim())
+        .filter(Boolean);
+      const res = await fetch(`/api/articles/${article.id}/competitors`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          competitorUrls: urls.length > 0 ? urls : undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({
+          type: "err",
+          text: json.error || "Competitor comparison failed",
+        });
+      } else {
+        setArticle(json.article);
+        if (json.keywordUsage) setKeywordUsage(json.keywordUsage);
+        setBanner({
+          type: "ok",
+          text: `Competitor analysis complete (${json.benchmark.competitors.length} pages crawled).`,
+        });
+      }
+    } finally {
+      setAnalyzingCompetitors(false);
     }
   };
 
@@ -623,6 +720,7 @@ ${art.markdown}
             { id: "preview", label: "Preview" },
             { id: "edit", label: "Edit Markdown" },
             { id: "audit", label: "SEO, GEO & AI Audit" },
+            { id: "competitors", label: "Keywords & Competitors" },
             { id: "schema", label: "JSON-LD Schema" },
           ] as const
         ).map((t) => (
@@ -1059,6 +1157,398 @@ ${art.markdown}
           </div>
         </div>
       )}
+
+      {/* Keywords & Competitors Tab */}
+      {tab === "competitors" && (() => {
+        let comp: CompetitorBenchmark | null = null;
+        try {
+          const parsed = JSON.parse(article.competitorData || "{}");
+          if (parsed && parsed.summary) comp = parsed as CompetitorBenchmark;
+        } catch {
+          comp = null;
+        }
+        const h2Count = (article.markdown.match(/^##\s+/gm) || []).length;
+        const h3Count = (article.markdown.match(/^###\s+/gm) || []).length;
+        const hasTable = /\|.+\|\n\|[\s\-:|]+\|/.test(article.markdown);
+        const hasFaq = /##\s*(frequently asked questions|faq)/i.test(
+          article.markdown
+        );
+
+        return (
+          <div className="space-y-6 max-w-5xl">
+            {/* Keyword Density & Anti-Stuffing Meter */}
+            <div className="rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-100">
+                    Keyword Density &amp; Anti-Stuffing Monitor
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Target Keyword:{" "}
+                    <span className="text-emerald-300 font-semibold">
+                      {article.targetKeyword || "None"}
+                    </span>
+                  </p>
+                </div>
+                {keywordUsage && (
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                      keywordUsage.status === "optimal"
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : keywordUsage.status === "stuffed"
+                          ? "bg-rose-500/20 text-rose-300"
+                          : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    {keywordUsage.status === "optimal"
+                      ? "Optimal Density (No Stuffing)"
+                      : keywordUsage.status === "stuffed"
+                        ? "Keyword Stuffed — Reduce Mentions!"
+                        : "Under-Optimized — Add Mentions"}
+                  </span>
+                )}
+              </div>
+
+              {keywordUsage && (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+                      <div className="text-[11px] text-zinc-400">
+                        Exact Mentions in Body
+                      </div>
+                      <div className="text-lg font-bold text-zinc-100 mt-0.5">
+                        {keywordUsage.exactCount}×
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Safe range: {keywordUsage.safeMinMentions}–
+                        {keywordUsage.safeMaxMentions}×
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+                      <div className="text-[11px] text-zinc-400">
+                        Keyword Density
+                      </div>
+                      <div
+                        className={`text-lg font-bold mt-0.5 ${
+                          keywordUsage.status === "optimal"
+                            ? "text-emerald-400"
+                            : keywordUsage.status === "stuffed"
+                              ? "text-rose-400"
+                              : "text-amber-400"
+                        }`}
+                      >
+                        {keywordUsage.densityPercent}%
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Target: 0.5%–1.8% (max 2.2%)
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+                      <div className="text-[11px] text-zinc-400">
+                        Word Count
+                      </div>
+                      <div className="text-lg font-bold text-zinc-100 mt-0.5">
+                        {article.wordCount.toLocaleString()}
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        {comp
+                          ? `Comp avg: ${comp.summary.avgWordCount.toLocaleString()}`
+                          : "Target: 1,400–2,000+"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+                      <div className="text-[11px] text-zinc-400">
+                        LSI / Secondary Terms
+                      </div>
+                      <div className="text-lg font-bold text-zinc-100 mt-0.5">
+                        {keywordUsage.secondaryKeywordsFound.length} /{" "}
+                        {keywordUsage.secondaryKeywordsFound.length +
+                          keywordUsage.secondaryKeywordsMissing.length}
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Semantic variety prevents stuffing
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Placement Checklist */}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {[
+                      { label: "In SEO Title", ok: keywordUsage.placements.inTitle },
+                      {
+                        label: "In Meta Description",
+                        ok: keywordUsage.placements.inMeta,
+                      },
+                      {
+                        label: "In First 120 Words",
+                        ok: keywordUsage.placements.inFirst120Words,
+                      },
+                      {
+                        label: "In H2 / H3 Heading",
+                        ok: keywordUsage.placements.inHeadings,
+                      },
+                      { label: "In URL Slug", ok: keywordUsage.placements.inSlug },
+                    ].map((p) => (
+                      <span
+                        key={p.label}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border ${
+                          p.ok
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                            : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                        }`}
+                      >
+                        {p.ok ? (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5" />
+                        )}
+                        {p.label}
+                      </span>
+                    ))}
+                  </div>
+
+                  {/* Secondary keywords */}
+                  {(keywordUsage.secondaryKeywordsFound.length > 0 ||
+                    keywordUsage.secondaryKeywordsMissing.length > 0) && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-xs font-medium text-zinc-400">
+                        Secondary / LSI Keywords Coverage
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {keywordUsage.secondaryKeywordsFound.map((sk) => (
+                          <span
+                            key={sk}
+                            className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-xs"
+                          >
+                            ✓ {sk}
+                          </span>
+                        ))}
+                        {keywordUsage.secondaryKeywordsMissing.map((sk) => (
+                          <span
+                            key={sk}
+                            className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 text-xs"
+                          >
+                            ○ {sk}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Competitor Comparison Section */}
+            <div className="rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+                    <Radar className="h-4 w-4 text-indigo-400" />
+                    Competitor Comparison (Your Blog vs. Top SERP)
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Crawl top ranking pages for &ldquo;{article.targetKeyword}&rdquo;
+                    or paste specific competitor URLs to benchmark length, keyword
+                    stuffing, headings, and content gaps.
+                  </p>
+                </div>
+                <button
+                  onClick={handleAnalyzeCompetitors}
+                  disabled={analyzingCompetitors}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs shrink-0 cursor-pointer"
+                >
+                  {analyzingCompetitors ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Radar className="h-3.5 w-3.5" />
+                  )}
+                  {analyzingCompetitors
+                    ? "Crawling Competitors..."
+                    : comp
+                      ? "Re-Run Competitor Scan"
+                      : "Compare with Competitors"}
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={customCompetitorUrls}
+                onChange={(e) => setCustomCompetitorUrls(e.target.value)}
+                placeholder="Optional: paste specific competitor article URLs (comma-separated), or leave blank for automatic SERP discovery"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500"
+              />
+
+              {comp ? (
+                <div className="space-y-4">
+                  <div className="overflow-x-auto rounded-xl border border-zinc-800">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-zinc-900/70 text-zinc-400">
+                        <tr>
+                          <th className="px-3.5 py-2.5">Page</th>
+                          <th className="px-3.5 py-2.5">Words</th>
+                          <th className="px-3.5 py-2.5">Keyword Count</th>
+                          <th className="px-3.5 py-2.5">Density</th>
+                          <th className="px-3.5 py-2.5">Headings</th>
+                          <th className="px-3.5 py-2.5">Table / FAQ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/70">
+                        {/* Your Article Row */}
+                        <tr className="bg-emerald-500/10 font-medium">
+                          <td className="px-3.5 py-2.5 text-emerald-300">
+                            ★ Your Article
+                            <div className="text-[11px] text-zinc-300 font-normal line-clamp-1">
+                              {article.title}
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-2.5 text-zinc-100">
+                            {article.wordCount.toLocaleString()}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-zinc-100">
+                            {keywordUsage?.exactCount ?? 0}×
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <span
+                              className={
+                                keywordUsage?.status === "stuffed"
+                                  ? "text-rose-400 font-semibold"
+                                  : keywordUsage?.status === "optimal"
+                                    ? "text-emerald-300 font-semibold"
+                                    : "text-amber-300 font-semibold"
+                              }
+                            >
+                              {keywordUsage?.densityPercent ?? 0}%
+                            </span>
+                          </td>
+                          <td className="px-3.5 py-2.5 text-zinc-100">
+                            {h2Count} H2 · {h3Count} H3
+                          </td>
+                          <td className="px-3.5 py-2.5 text-zinc-200">
+                            {hasTable ? "Table ✓" : "No table"} ·{" "}
+                            {hasFaq ? "FAQ ✓" : "No FAQ"}
+                          </td>
+                        </tr>
+
+                        {/* Competitor Average Row */}
+                        <tr className="bg-zinc-900/50 text-indigo-200">
+                          <td className="px-3.5 py-2.5 font-semibold">
+                            Competitor Average (Target:{" "}
+                            {comp.summary.recommendedWordCount.toLocaleString()}w,{" "}
+                            {comp.summary.recommendedMinMentions}–
+                            {comp.summary.recommendedMaxMentions}×)
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            {comp.summary.avgWordCount.toLocaleString()}
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            {comp.summary.avgKeywordCount}×
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            {comp.summary.avgKeywordDensity}%
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            ~{comp.summary.avgHeadings} total
+                          </td>
+                          <td className="px-3.5 py-2.5 text-zinc-400">
+                            {comp.source === "live_serp"
+                              ? "Live SERP"
+                              : comp.source === "custom_urls"
+                                ? "Custom URLs"
+                                : "AI Benchmark"}
+                          </td>
+                        </tr>
+
+                        {/* Individual Competitor Rows */}
+                        {comp.competitors.map((c) => (
+                          <tr key={c.url}>
+                            <td className="px-3.5 py-2.5 max-w-[340px]">
+                              <a
+                                href={c.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-zinc-200 hover:text-emerald-300 font-medium line-clamp-1"
+                              >
+                                {c.title}
+                              </a>
+                              <div className="text-[10px] text-zinc-500">
+                                {c.domain}
+                              </div>
+                            </td>
+                            <td className="px-3.5 py-2.5 text-zinc-300">
+                              {c.wordCount.toLocaleString()}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-zinc-300">
+                              {c.keywordCount}×
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              <span
+                                className={
+                                  c.keywordDensity > 2.2
+                                    ? "text-rose-400 font-semibold"
+                                    : "text-zinc-300"
+                                }
+                              >
+                                {c.keywordDensity}%
+                              </span>
+                            </td>
+                            <td className="px-3.5 py-2.5 text-zinc-300">
+                              {c.h2Count} H2 · {c.h3Count} H3
+                            </td>
+                            <td className="px-3.5 py-2.5 text-zinc-400">
+                              {c.hasTable ? "Table ✓" : "No table"} ·{" "}
+                              {c.hasFaq ? "FAQ ✓" : "No FAQ"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {comp.summary.contentGaps.length > 0 && (
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-2">
+                      <div className="text-xs font-semibold text-zinc-200">
+                        Opportunities &amp; Content Gaps to Outrank Competitors
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1 text-xs text-zinc-400">
+                        {comp.summary.contentGaps.map((g, i) => (
+                          <li key={i}>{g}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {comp.summary.commonTopics.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-zinc-400">
+                        Common Competitor H2 Headings
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {comp.summary.commonTopics.map((topic, i) => (
+                          <span
+                            key={i}
+                            className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-300"
+                          >
+                            {topic}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-400">
+                  Click{" "}
+                  <strong className="text-zinc-200">
+                    Compare with Competitors
+                  </strong>{" "}
+                  above to crawl top-ranking pages and compare word count,
+                  keyword stuffing, headings, and content gaps side-by-side.
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Schema Tab */}
       {tab === "schema" && (
